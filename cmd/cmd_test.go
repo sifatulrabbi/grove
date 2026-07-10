@@ -297,7 +297,7 @@ func TestWorktreeNewFullFlow(t *testing.T) {
 		t.Fatalf("grove worktree --new error = %v (stderr=%s)", err, stderr)
 	}
 
-	wt := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "fix-auth")
+	wt := filepath.Join(repo, ".worktrees", "fix-auth")
 	if got := strings.TrimSpace(stdout); got != wt {
 		t.Errorf("stdout = %q, want %q", got, wt)
 	}
@@ -327,6 +327,59 @@ func TestWorktreeNewFullFlow(t *testing.T) {
 	assertIsDir(t, filepath.Join(wt, ".tmp"))
 }
 
+// TestWorktreeNewLeavesGitStatusClean uses a minimal fixture (just the
+// initial commit, no extra untracked fixture files) to isolate the one thing
+// under test: since .worktrees/ now lives inside the repo, grove must add it
+// to .git/info/exclude so it never shows up as untracked.
+func TestWorktreeNewLeavesGitStatusClean(t *testing.T) {
+	testutil.RequireGit(t)
+	fakeHome(t)
+	repo := filepath.Join(testutil.ItestDir(t), "repo")
+	testutil.InitGitRepo(t, repo)
+	t.Chdir(repo)
+
+	if _, stderr, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
+		t.Fatalf("grove worktree --new error = %v (stderr=%s)", err, stderr)
+	}
+
+	if status := testutil.RunGit(t, repo, "status", "--porcelain"); strings.TrimSpace(status) != "" {
+		t.Errorf("git status --porcelain in source repo = %q, want empty (.worktrees/ must be locally ignored)", status)
+	}
+}
+
+// TestWorktreeNewDoesNotCopyFromOtherWorktrees is a regression test for the
+// copy-scan exclusion of .worktrees/: since worktrees now live inside the
+// repo, a previously created worktree's copy-pattern files (e.g. .env) must
+// never be picked up by the recursive scan and re-copied into a new
+// worktree.
+func TestWorktreeNewDoesNotCopyFromOtherWorktrees(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	oldEnv := filepath.Join(repo, ".worktrees", "old", ".env")
+	if err := os.MkdirAll(filepath.Dir(oldEnv), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldEnv, []byte("old-worktree-env"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "brand-new"})
+	if err != nil {
+		t.Fatalf("grove worktree --new error = %v (stderr=%s)", err, stderr)
+	}
+	wt := strings.TrimSpace(stdout)
+
+	// The copy scan must skip .worktrees/ entirely, so nothing from the old
+	// worktree (in particular its .env) leaks into the new one.
+	assertMissing(t, filepath.Join(wt, ".worktrees"))
+	assertMissing(t, filepath.Join(wt, "old", ".env"))
+
+	// The new worktree still gets its own .env copied from the repo root,
+	// with the source repo's content, not the old worktree's.
+	assertFileContent(t, filepath.Join(wt, ".env"), "root-env")
+}
+
 func TestWorktreeNewIdempotentReRun(t *testing.T) {
 	_, repo := fixtureRepo(t)
 	t.Chdir(repo)
@@ -334,7 +387,7 @@ func TestWorktreeNewIdempotentReRun(t *testing.T) {
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "idempotent"}); err != nil {
 		t.Fatalf("first run error = %v", err)
 	}
-	wt := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "idempotent")
+	wt := filepath.Join(repo, ".worktrees", "idempotent")
 	assertIsDir(t, wt)
 
 	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "idempotent"})
@@ -390,7 +443,7 @@ func TestWorktreeNewFromNestedSubdir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
-	want := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "from-nested")
+	want := filepath.Join(repo, ".worktrees", "from-nested")
 	if got := strings.TrimSpace(stdout); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
@@ -413,7 +466,7 @@ copy_patterns = ["*.secret"]
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
 
-	wt := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "feature")
+	wt := filepath.Join(repo, ".worktrees", "feature")
 
 	if ok, err := branchExists(t, repo, "wip/feature"); err != nil || !ok {
 		t.Errorf("branch wip/feature should exist, got %v, %v", ok, err)
@@ -444,7 +497,7 @@ func TestWorktreeNewExistingBranchReused(t *testing.T) {
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
 
-	wt := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "pre-existing")
+	wt := filepath.Join(repo, ".worktrees", "pre-existing")
 	assertIsDir(t, wt)
 	if ok, err := branchExists(t, repo, "sifatul/pre-existing"); err != nil || !ok {
 		t.Errorf("branch sifatul/pre-existing should exist, got %v, %v", ok, err)
@@ -460,7 +513,7 @@ func TestWorktreeNewTmuxCreatesSessionAndWindowsNoAttach(t *testing.T) {
 	ft := testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
-	wt := filepath.Join(filepath.Dir(repo), "myrepo.worktrees", "tmuxy")
+	wt := filepath.Join(repo, ".worktrees", "tmuxy")
 	_, stderr, err := runCLI(t, []string{"worktree", "--new", "tmuxy", "--tmux", "--no-attach"})
 	if err != nil {
 		t.Fatalf("grove worktree --new --tmux error = %v (stderr=%s)", err, stderr)

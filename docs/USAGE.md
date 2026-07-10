@@ -25,9 +25,9 @@ cd "$(grove new my-app --work=acme)"
 Create (or reuse) a git worktree for a task branch. Must be run from anywhere inside a git repository.
 
 - `<title>` must be a slug: letters, digits, `-`, `_`, `.` only (no spaces or `/`), must not start with `-` or `.`, and must not contain `..`.
-- The worktree is created at `<repo-parent>/<repo-name>.worktrees/<title>` — a sibling of the repository.
+- The worktree is created at `<repo-root>/.worktrees/<title>` — inside the repository. grove ensures `.worktrees/` is ignored via the repo's local, untracked `.git/info/exclude` (resolved with `git rev-parse --git-common-dir`, so this works correctly even when invoked from inside another worktree), never the tracked `.gitignore`, so a new worktree never shows up as untracked in `git status`.
 - The branch is `<branch_prefix><title>` (default prefix `sifatul/`, e.g. `sifatul/fix-auth`). If that branch already exists it is checked out into the worktree; otherwise it is created from the current `HEAD`.
-- Local files matching `copy_patterns` (default `.env`, `.env.*`, `CLAUDE.local.md`) are copied from the source repo into the worktree, scanned recursively (skipping `.git`, `node_modules`, and the `create_dirs`) with relative paths preserved. Existing files in the worktree are never overwritten — useful because git-ignored files like `.env` don't come across with the worktree checkout.
+- Local files matching `copy_patterns` (default `.env`, `.env.*`, `CLAUDE.local.md`) are copied from the source repo into the worktree, scanned recursively (skipping `.git`, `node_modules`, `.worktrees`, and the `create_dirs`) with relative paths preserved. Existing files in the worktree are never overwritten — useful because git-ignored files like `.env` don't come across with the worktree checkout. Skipping `.worktrees` keeps files from previously created worktrees (e.g. their copied `.env`) from being re-scanned and copied into a new one.
 - The `create_dirs` scaffold (default `.planning/`, `.tmp/`) is created inside the worktree.
 - The command is idempotent: re-running it reuses an existing worktree and re-copies only missing files.
 

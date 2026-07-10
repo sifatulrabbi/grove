@@ -5,6 +5,7 @@ package gitx
 import (
 	"bytes"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -48,6 +49,63 @@ func RepoRoot() (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// GitCommonDir resolves the git directory shared by all worktrees of the
+// repository containing dir, via `git rev-parse --git-common-dir`. Unlike
+// assuming <root>/.git, this is correct even when dir is itself inside a
+// worktree checkout, where .git is a file (a gitdir pointer) rather than a
+// directory: it always resolves to the main repository's git directory.
+func GitCommonDir(dir string) (string, error) {
+	out, err := run(dir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(out) {
+		return filepath.Clean(out), nil
+	}
+	return filepath.Join(dir, out), nil
+}
+
+// EnsureExcluded appends pattern as its own line to the repository's local
+// exclude file (<git-common-dir>/info/exclude) if it is not already present
+// there, comparing line-wise after trimming whitespace so it is never
+// duplicated across repeated calls. The file (and its parent "info"
+// directory) is created if absent. This only ever touches the local,
+// untracked exclude file -- it never reads or writes the repo's tracked
+// .gitignore.
+func EnsureExcluded(root, pattern string) error {
+	gitDir, err := GitCommonDir(root)
+	if err != nil {
+		return err
+	}
+	excludePath := filepath.Join(gitDir, "info", "exclude")
+
+	existing, err := os.ReadFile(excludePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, line := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(line) == pattern {
+			return nil
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(excludePath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(excludePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	line := pattern + "\n"
+	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
+		line = "\n" + line
+	}
+	_, err = f.WriteString(line)
+	return err
 }
 
 // Init initialises a new git repository in dir.

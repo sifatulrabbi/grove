@@ -118,7 +118,7 @@ func TestWorktreeAddWorktreeFailureErrors(t *testing.T) {
 	skipIfRoot(t)
 	_, repo := fixtureRepo(t)
 
-	worktreesParent := filepath.Join(filepath.Dir(repo), "myrepo.worktrees")
+	worktreesParent := filepath.Join(repo, ".worktrees")
 	if err := os.MkdirAll(worktreesParent, 0o555); err != nil {
 		t.Fatal(err)
 	}

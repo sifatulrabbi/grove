@@ -18,9 +18,11 @@ func newWorktreeCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "worktree --new <title> [--tmux]",
 		Short: "Prepare a git worktree for a new task branch",
-		Long: "Create (or reuse) a git worktree at <repo-parent>/<repo>.worktrees/<title>\n" +
+		Long: "Create (or reuse) a git worktree at <repo-root>/.worktrees/<title>\n" +
 			"on branch <branch_prefix><title>, seed it with local files matching\n" +
 			"copy_patterns, and create the create_dirs scaffold. Idempotent.\n\n" +
+			"The .worktrees/ directory lives inside the repo, so grove ensures it is\n" +
+			"ignored via .git/info/exclude (never the tracked .gitignore).\n\n" +
 			"With --tmux, create a detached tmux session with the configured windows\n" +
 			"and attach (or switch-client when already inside tmux).",
 		Args: cobra.NoArgs,
@@ -53,8 +55,14 @@ func runWorktree(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	repoName := filepath.Base(root)
-	worktreeDir := filepath.Join(filepath.Dir(root), repoName+".worktrees", title)
+	worktreeDir := filepath.Join(root, ".worktrees", title)
 	branch := cfg.BranchPrefix + title
+
+	// .worktrees/ now lives inside the repo, so git would otherwise report it
+	// as untracked; ignore it locally (never touching the tracked .gitignore).
+	if err := gitx.EnsureExcluded(root, ".worktrees/"); err != nil {
+		return err
+	}
 
 	registered, err := gitx.IsRegisteredWorktree(root, worktreeDir)
 	if err != nil {
@@ -73,7 +81,7 @@ func runWorktree(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(os.Stderr, "created worktree at %s on branch %s\n", worktreeDir, branch)
 	}
 
-	skipDirs := append([]string{".git", "node_modules"}, cfg.CreateDirs...)
+	skipDirs := append([]string{".git", "node_modules", ".worktrees"}, cfg.CreateDirs...)
 	copied, err := fsx.CopyMatching(root, worktreeDir, cfg.CopyPatterns, skipDirs)
 	if err != nil {
 		return err
