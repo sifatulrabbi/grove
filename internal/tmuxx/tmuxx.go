@@ -1,12 +1,13 @@
-// Package tmuxx wraps the tmux binary via os/exec to create and attach to
-// detached sessions with a fixed set of windows.
+// Package tmuxx wraps the tmux binary via os/exec to create detached
+// sessions with a fixed set of windows. It never attaches or connects the
+// caller's terminal to a session -- callers are responsible for telling the
+// user how to attach themselves.
 package tmuxx
 
 import (
 	"errors"
 	"os"
 	"os/exec"
-	"syscall"
 )
 
 // ErrNotInstalled is returned when the tmux binary cannot be found.
@@ -46,32 +47,12 @@ func CreateSession(name, cwd string, windows []string) error {
 	return nil
 }
 
-// execAttach performs the actual process replacement for an outside-tmux
-// attach. It is a variable so tests can substitute a non-destructive stub;
-// production code never overrides it, so real behaviour is unchanged.
-var execAttach = func(bin, name string) error {
-	// Replace the grove process so tmux owns the controlling terminal.
-	return syscall.Exec(bin, []string{"tmux", "attach-session", "-t", name}, os.Environ())
-}
-
-// Attach connects the current terminal to the session. Inside tmux it uses
-// switch-client; outside it replaces the current process with an
-// attach-session so tmux takes over the terminal.
-func Attach(name string) error {
-	if os.Getenv("TMUX") != "" {
-		return tmux("switch-client", "-t", name)
-	}
-	bin, err := exec.LookPath("tmux")
-	if err != nil {
-		return ErrNotInstalled
-	}
-	return execAttach(bin, name)
-}
-
 func tmux(args ...string) error {
 	cmd := exec.Command("tmux", args...)
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
+	// grove's stdout is reserved for machine-readable output (the worktree
+	// path); anything tmux prints must not end up there.
+	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {

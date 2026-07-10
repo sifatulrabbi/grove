@@ -178,7 +178,7 @@ func TestWorktreeTmuxCreateSessionFailureErrors(t *testing.T) {
 	ft.Fail(t, 1)
 	t.Chdir(repo)
 
-	_, _, err := runCLI(t, []string{"worktree", "--new", "feature", "--tmux", "--no-attach"})
+	_, _, err := runCLI(t, []string{"worktree", "--new", "feature", "--tmux"})
 	if err == nil {
 		t.Fatal("grove worktree --new --tmux error = nil, want error when tmux new-session fails")
 	}

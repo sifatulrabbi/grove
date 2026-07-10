@@ -35,9 +35,17 @@ The worktree path is printed to stdout.
 
 #### `--tmux`
 
-With `--tmux`, grove creates a detached tmux session named `<session_prefix><repo-name>-<title>` (default prefix `proj-`, e.g. `proj-myrepo-fix-auth`) with one window per entry in `tmux_windows` (default `edit`, `shell`, `server`, `claude`). Every window is a plain shell whose working directory is the worktree.
+With `--tmux`, grove creates a detached tmux session named `<session_prefix><repo-name>-<title>` (default prefix `proj-`, e.g. `proj-myrepo-fix-auth`) with one window per entry in `tmux_windows` (default `edit`, `shell`, `server`, `claude`). Every window is a plain shell whose working directory is the worktree. If the session already exists it is reused rather than recreated, and no duplicate windows are created.
 
-grove then connects you to the session: `switch-client` when you are already inside tmux (`$TMUX` set), otherwise `attach-session`. If the session already exists it is reused rather than recreated.
+grove never attaches or switch-clients you into the session — it only prepares it, then prints a ready message on stderr with the command to attach yourself, e.g.:
+
+```
+tmux session ready: proj-myrepo-fix-auth (tmux attach -t proj-myrepo-fix-auth)
+```
+
+grove then exits normally; the worktree path remains the only thing printed to stdout.
+
+If `tmux` is not found on `PATH`, the session step is skipped entirely with a one-line stderr notice ("tmux not found; skipping session setup"), and the command still exits `0` — the worktree itself is created either way.
 
 ## Configuration
 

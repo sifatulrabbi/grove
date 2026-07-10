@@ -8,8 +8,7 @@ import (
 )
 
 // None of these tests call t.Parallel(): they mutate process-wide state
-// (PATH, TMUX env vars, and, for the Attach tests, the package-level
-// execAttach seam) via t.Setenv, which panics if used from a parallel test.
+// (PATH) via t.Setenv, which panics if used from a parallel test.
 
 func TestAvailable(t *testing.T) {
 	t.Run("stub on PATH", func(t *testing.T) {
@@ -97,64 +96,6 @@ func TestCreateSessionPropagatesError(t *testing.T) {
 	// failure must stop the window-creation loop from running.
 	if lines := ft.Lines(t); len(lines) != 1 {
 		t.Errorf("stub invocations = %v, want exactly 1 (new-session only)", lines)
-	}
-}
-
-func TestAttachSwitchClientInsideTmux(t *testing.T) {
-	t.Setenv("TMUX", "/tmp/tmux-1000/default,12345,0")
-	ft := testutil.NewFakeTmux(t)
-
-	if err := Attach("mysess"); err != nil {
-		t.Fatalf("Attach() error = %v", err)
-	}
-	assertLines(t, ft.Lines(t), []string{"switch-client -t mysess"})
-}
-
-func TestAttachSwitchClientErrorInsideTmux(t *testing.T) {
-	t.Setenv("TMUX", "/tmp/tmux-1000/default,12345,0")
-	ft := testutil.NewFakeTmux(t)
-	ft.Fail(t, 2)
-
-	if err := Attach("mysess"); err == nil {
-		t.Fatal("Attach() error = nil, want non-nil when switch-client fails")
-	}
-}
-
-func TestAttachExecInjectedOutsideTmux(t *testing.T) {
-	t.Setenv("TMUX", "")
-	ft := testutil.NewFakeTmux(t)
-
-	orig := execAttach
-	t.Cleanup(func() { execAttach = orig })
-	var gotBin, gotName string
-	execAttach = func(bin, name string) error {
-		gotBin, gotName = bin, name
-		return nil
-	}
-
-	if err := Attach("mysess"); err != nil {
-		t.Fatalf("Attach() error = %v", err)
-	}
-	if gotName != "mysess" {
-		t.Errorf("execAttach called with name = %q, want mysess", gotName)
-	}
-	wantBin := filepath.Join(ft.Dir, "tmux")
-	if gotBin != wantBin {
-		t.Errorf("execAttach called with bin = %q, want %q", gotBin, wantBin)
-	}
-	// The real stub must never be invoked for the attach step itself: the
-	// seam replaces that call entirely.
-	if lines := ft.Lines(t); len(lines) != 0 {
-		t.Errorf("stub was invoked %v, want no invocations (execAttach was stubbed)", lines)
-	}
-}
-
-func TestAttachNotInstalledOutsideTmux(t *testing.T) {
-	t.Setenv("TMUX", "")
-	t.Setenv("PATH", t.TempDir())
-
-	if err := Attach("mysess"); err != ErrNotInstalled {
-		t.Fatalf("Attach() error = %v, want ErrNotInstalled", err)
 	}
 }
 

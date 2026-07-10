@@ -23,15 +23,16 @@ func newWorktreeCmd() *cobra.Command {
 			"copy_patterns, and create the create_dirs scaffold. Idempotent.\n\n" +
 			"The .worktrees/ directory lives inside the repo, so grove ensures it is\n" +
 			"ignored via .git/info/exclude (never the tracked .gitignore).\n\n" +
-			"With --tmux, create a detached tmux session with the configured windows\n" +
-			"and attach (or switch-client when already inside tmux).",
+			"With --tmux, prepare a detached tmux session with the configured windows\n" +
+			"(idempotent; an existing session is reused). grove never attaches or\n" +
+			"switches you into it -- it prints how to attach yourself and exits. If\n" +
+			"tmux is not on PATH, the session step is skipped with a notice and the\n" +
+			"command still succeeds.",
 		Args: cobra.NoArgs,
 		RunE: runWorktree,
 	}
 	c.Flags().String("new", "", "title (slug) for the new worktree and branch")
-	c.Flags().Bool("tmux", false, "create/attach a tmux session for the worktree")
-	c.Flags().Bool("no-attach", false, "with --tmux, create the session but do not attach (for testing)")
-	_ = c.Flags().MarkHidden("no-attach")
+	c.Flags().Bool("tmux", false, "prepare a detached tmux session for the worktree")
 	_ = c.MarkFlagRequired("new")
 	return c
 }
@@ -39,7 +40,6 @@ func newWorktreeCmd() *cobra.Command {
 func runWorktree(cmd *cobra.Command, _ []string) error {
 	title, _ := cmd.Flags().GetString("new")
 	useTmux, _ := cmd.Flags().GetBool("tmux")
-	noAttach, _ := cmd.Flags().GetBool("no-attach")
 
 	if err := gitx.ValidateSlug(title); err != nil {
 		return err
@@ -97,7 +97,7 @@ func runWorktree(cmd *cobra.Command, _ []string) error {
 	}
 
 	if useTmux {
-		if err := setupTmux(cfg, repoName, title, worktreeDir, noAttach); err != nil {
+		if err := setupTmux(cfg, repoName, title, worktreeDir); err != nil {
 			return err
 		}
 	}
@@ -106,9 +106,13 @@ func runWorktree(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func setupTmux(cfg config.Config, repoName, title, worktreeDir string, noAttach bool) error {
+// setupTmux prepares (but never attaches to) a detached tmux session for the
+// worktree. If tmux is not on PATH, it skips the session step entirely with
+// a stderr notice rather than failing the command.
+func setupTmux(cfg config.Config, repoName, title, worktreeDir string) error {
 	if !tmuxx.Available() {
-		return tmuxx.ErrNotInstalled
+		fmt.Fprintln(os.Stderr, "tmux not found; skipping session setup")
+		return nil
 	}
 	session := cfg.SessionPrefix + repoName + "-" + title
 
@@ -121,9 +125,6 @@ func setupTmux(cfg config.Config, repoName, title, worktreeDir string, noAttach 
 		fmt.Fprintf(os.Stderr, "created tmux session %s\n", session)
 	}
 
-	if noAttach {
-		fmt.Fprintf(os.Stderr, "not attaching (--no-attach); use: tmux attach -t %s\n", session)
-		return nil
-	}
-	return tmuxx.Attach(session)
+	fmt.Fprintf(os.Stderr, "tmux session ready: %s (tmux attach -t %s)\n", session, session)
+	return nil
 }

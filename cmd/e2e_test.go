@@ -14,20 +14,16 @@ import (
 	"github.com/sifatulrabbi/grove/internal/testutil"
 )
 
-// This file covers the two behaviours that cannot be exercised safely
-// in-process (see cmd_test.go for the bulk of the command-layer tests,
-// which run in-process for coverage attribution):
+// This file covers a behaviour that cannot be exercised safely in-process
+// (see cmd_test.go for the bulk of the command-layer tests, which run
+// in-process for coverage attribution):
 //
 //   - Execute()'s os.Exit(1) wrapper -- calling this in-process would
 //     terminate the test binary itself.
-//   - tmuxx.Attach()'s real syscall.Exec, taken when running outside tmux
-//     without --no-attach -- syscall.Exec replaces the calling process
-//     image, which must not be the test binary's own process. Running it in
-//     a subprocess means only that child is replaced.
 //
-// Both require exec'ing the actual compiled grove binary rather than calling
-// into the package in-process, so (unlike cmd_test.go) these do not
-// contribute to this package's `go test -cover` percentage; they exist for
+// This requires exec'ing the actual compiled grove binary rather than
+// calling into the package in-process, so (unlike cmd_test.go) it does not
+// contribute to this package's `go test -cover` percentage; it exists for
 // end-to-end confidence in the real binary, per the project's own stated
 // verification approach (build the binary; run it for real).
 
@@ -152,13 +148,13 @@ func TestE2ENewSucceeds(t *testing.T) {
 	}
 }
 
-// TestE2ETmuxAttachReplacesProcess exercises the real (non-stubbed)
-// tmuxx.Attach() outside-tmux path, which calls syscall.Exec to replace the
-// child process with `tmux attach-session`. It uses the fake tmux binary
-// stub so no real tmux server is touched; running the whole thing as a
-// subprocess means the syscall.Exec only ever replaces that child, never
-// this test binary.
-func TestE2ETmuxAttachReplacesProcess(t *testing.T) {
+// TestE2ETmuxNeverAttachesAndProcessExits confirms, against the real
+// compiled binary (not the in-process test harness), that `worktree --new
+// --tmux` prepares the session and then returns normally -- grove no longer
+// attaches or switch-clients, so the subprocess must exit on its own rather
+// than exec-replacing itself. It uses the fake tmux binary stub so no real
+// tmux server is touched.
+func TestE2ETmuxNeverAttachesAndProcessExits(t *testing.T) {
 	testutil.RequireGit(t)
 	bin := e2eBinary(t)
 
@@ -177,7 +173,7 @@ func TestE2ETmuxAttachReplacesProcess(t *testing.T) {
 	cmd.Env = overrideEnv(os.Environ(),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
-		"TMUX=", // force the outside-tmux (syscall.Exec) branch
+		"TMUX=",
 	)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
@@ -185,13 +181,21 @@ func TestE2ETmuxAttachReplacesProcess(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("grove worktree --new --tmux (subprocess) error = %v\nstderr=%s", err, errb.String())
 	}
+	if exitCode := cmd.ProcessState.ExitCode(); exitCode != 0 {
+		t.Errorf("exit code = %d, want 0", exitCode)
+	}
 
 	lines := ft.Lines(t)
 	if len(lines) == 0 {
 		t.Fatal("no tmux invocations recorded")
 	}
-	want := "attach-session -t proj-repo-attach-test"
-	if got := lines[len(lines)-1]; got != want {
-		t.Errorf("final tmux invocation = %q, want %q (via syscall.Exec)", got, want)
+	for _, line := range lines {
+		if strings.HasPrefix(line, "attach-session") || strings.HasPrefix(line, "switch-client") {
+			t.Errorf("unexpected attach call: %q, grove must never attach", line)
+		}
+	}
+	wantSession := "proj-repo-attach-test"
+	if !strings.Contains(errb.String(), "tmux session ready: "+wantSession) {
+		t.Errorf("stderr = %q, want it to mention the session is ready", errb.String())
 	}
 }

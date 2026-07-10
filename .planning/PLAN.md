@@ -27,7 +27,7 @@ A personal Go CLI that scaffolds projects, prepares git worktrees, and spins up 
 - After creation, into the new worktree:
   - Copy files matching `copy_patterns` (default `.env`, `.env.*`, `CLAUDE.local.md`) from the source repo, scanning recursively but skipping `.git`, `node_modules`, `.worktrees`, and the `create_dirs` entries; preserve relative paths. Never overwrite files that already exist in the worktree. `.worktrees` is skipped so files copied into a previously created worktree (e.g. its own `.env`) are never re-scanned and copied into a new one.
   - Create dirs from `create_dirs` (default `.planning/`, `.tmp/`).
-- `--tmux`: create session `proj-<repo-name>-<title>` (prefix from config) with the 4 windows above, all starting in the worktree dir. If the session already exists, don't recreate — just attach/switch. When run inside tmux use `switch-client`, outside use `attach-session`.
+- `--tmux`: prepare (but never attach to) session `proj-<repo-name>-<title>` (prefix from config) with the 4 windows above, all starting in the worktree dir. If the session already exists, don't recreate — reuse it, no duplicate windows. grove never attaches or switch-clients; it prints a ready message on stderr with the `tmux attach` command and exits normally. If tmux isn't on `PATH`, skip the session step with a stderr notice and still exit 0 (the worktree itself is still created).
 
 ## Config (`~/.config/grove/config.toml`, all keys optional)
 
@@ -53,7 +53,7 @@ main.go
 cmd/            root.go, new.go, worktree.go
 internal/config/  load + defaults + tilde expansion
 internal/gitx/    repo detection, branch checks, worktree add, local exclude (.git/info/exclude) handling
-internal/tmuxx/   session/window creation, attach vs switch
+internal/tmuxx/   session/window creation (no attach; grove never connects the user)
 internal/fsx/     pattern-based copy
 ```
 

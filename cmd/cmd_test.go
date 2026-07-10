@@ -514,7 +514,7 @@ func TestWorktreeNewTmuxCreatesSessionAndWindowsNoAttach(t *testing.T) {
 	t.Chdir(repo)
 
 	wt := filepath.Join(repo, ".worktrees", "tmuxy")
-	_, stderr, err := runCLI(t, []string{"worktree", "--new", "tmuxy", "--tmux", "--no-attach"})
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "tmuxy", "--tmux"})
 	if err != nil {
 		t.Fatalf("grove worktree --new --tmux error = %v (stderr=%s)", err, stderr)
 	}
@@ -536,14 +536,18 @@ func TestWorktreeNewTmuxCreatesSessionAndWindowsNoAttach(t *testing.T) {
 			t.Errorf("invocation[%d] = %q, want %q", i, got[i], wantLines[i])
 		}
 	}
-	// --no-attach must skip attach-session/switch-client entirely.
+	// grove must never attach or switch-client -- it only prepares the
+	// session and reports how to attach.
 	for _, line := range got {
 		if strings.HasPrefix(line, "attach-session") || strings.HasPrefix(line, "switch-client") {
 			t.Errorf("unexpected attach call: %q", line)
 		}
 	}
-	if !strings.Contains(stderr, "not attaching") {
-		t.Errorf("stderr = %q, want it to mention not attaching", stderr)
+	if !strings.Contains(stderr, "tmux session ready: "+wantSession) {
+		t.Errorf("stderr = %q, want it to mention the session is ready", stderr)
+	}
+	if got := strings.TrimSpace(stdout); got != wt {
+		t.Errorf("stdout = %q, want %q (only the worktree path)", got, wt)
 	}
 }
 
@@ -552,7 +556,7 @@ func TestWorktreeNewTmuxExistingSessionNotRecreated(t *testing.T) {
 	ft := testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
-	args := []string{"worktree", "--new", "tmuxy2", "--tmux", "--no-attach"}
+	args := []string{"worktree", "--new", "tmuxy2", "--tmux"}
 	if _, _, err := runCLI(t, args); err != nil {
 		t.Fatalf("first run error = %v", err)
 	}
@@ -575,18 +579,23 @@ func TestWorktreeNewTmuxExistingSessionNotRecreated(t *testing.T) {
 	}
 }
 
-func TestWorktreeNewTmuxNotInstalledErrors(t *testing.T) {
+func TestWorktreeNewTmuxNotInstalledSkipsGracefully(t *testing.T) {
 	_, repo := fixtureRepo(t)
 	t.Setenv("PATH", testutil.PathWithoutRealTmux())
 	t.Chdir(repo)
 
-	_, _, err := runCLI(t, []string{"worktree", "--new", "notmux", "--tmux", "--no-attach"})
-	if err == nil {
-		t.Fatal("grove worktree --new --tmux error = nil, want error when tmux is not installed")
+	wt := filepath.Join(repo, ".worktrees", "notmux")
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "notmux", "--tmux"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --tmux error = %v, want success when tmux is absent (stderr=%s)", err, stderr)
 	}
-	if !strings.Contains(err.Error(), "not installed") {
-		t.Errorf("error = %v, want it to mention tmux not being installed", err)
+	if !strings.Contains(stderr, "skipping") {
+		t.Errorf("stderr = %q, want it to mention skipping session setup", stderr)
 	}
+	if got := strings.TrimSpace(stdout); got != wt {
+		t.Errorf("stdout = %q, want %q", got, wt)
+	}
+	assertIsDir(t, wt)
 }
 
 // branchExists is a minimal, gitx-independent check used only to verify
