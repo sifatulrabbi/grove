@@ -22,12 +22,14 @@ func newRootCmd() *cobra.Command {
 		Short: "Scaffold projects, prepare git worktrees, and launch tmux sessions",
 		Long: "grove is a personal dev-workflow CLI.\n\n" +
 			"  grove new <name>            create a new project repo\n" +
-			"  grove worktree --new <t>    prepare a git worktree (optionally in tmux)",
+			"  grove worktree --new <t>    prepare a git worktree (optionally in tmux)\n" +
+			"  grove skill install         install grove's agent skill",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	c.AddCommand(newNewCmd())
 	c.AddCommand(newWorktreeCmd())
+	c.AddCommand(newSkillCmd())
 	return c
 }
 
