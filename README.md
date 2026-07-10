@@ -25,6 +25,16 @@ go build -o grove .
 # then move ./grove somewhere on your PATH
 ```
 
+### Agent skill
+
+grove ships its own Claude Code / agent skill (the SKILL.md is embedded in the binary, so this works even with a `go install`-only checkout). Install it with:
+
+```sh
+grove skill install
+```
+
+This writes the skill to both `~/.claude/skills/grove/SKILL.md` (Claude Code) and `~/.agents/skills/grove/SKILL.md` (other agents); see [docs/USAGE.md](docs/USAGE.md) for details.
+
 ## Caveats
 
 - grove never bundles its own git implementation — it wraps the `git` binary on your `PATH` via subprocess calls, so behaviour (and any quirks) follows your installed git version and configuration exactly.
