@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -596,6 +597,398 @@ func TestWorktreeNewTmuxNotInstalledSkipsGracefully(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", got, wt)
 	}
 	assertIsDir(t, wt)
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --list
+// ---------------------------------------------------------------------------
+
+func TestWorktreeListEmptyRepo(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty output for a repo with no grove worktrees", stdout)
+	}
+}
+
+func TestWorktreeListShowsCreatedWorktrees(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
+		t.Fatalf("worktree --new fix-auth error = %v", err)
+	}
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "add-tests"}); err != nil {
+		t.Fatalf("worktree --new add-tests error = %v", err)
+	}
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+
+	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout lines = %v, want 2", lines)
+	}
+
+	want := map[string]string{
+		"fix-auth":  "fix-auth\tsifatul/fix-auth\t" + filepath.Join(repo, ".worktrees", "fix-auth"),
+		"add-tests": "add-tests\tsifatul/add-tests\t" + filepath.Join(repo, ".worktrees", "add-tests"),
+	}
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("line %q, want exactly 3 tab-separated fields", line)
+		}
+		w, ok := want[fields[0]]
+		if !ok {
+			t.Fatalf("unexpected title %q in line %q", fields[0], line)
+		}
+		if line != w {
+			t.Errorf("line = %q, want %q", line, w)
+		}
+		delete(want, fields[0])
+	}
+	if len(want) != 0 {
+		t.Errorf("missing expected entries: %v", want)
+	}
+}
+
+func TestWorktreeListExcludesWorktreeOutsideDotWorktrees(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
+		t.Fatalf("worktree --new fix-auth error = %v", err)
+	}
+	// Register a second worktree directly via git, outside .worktrees/,
+	// bypassing grove entirely.
+	outside := filepath.Join(filepath.Dir(repo), "manual-worktree")
+	testutil.RunGit(t, repo, "worktree", "add", "-b", "manual-branch", outside)
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	if strings.Contains(stdout, "manual") {
+		t.Errorf("stdout = %q, must not list the worktree created outside .worktrees/", stdout)
+	}
+	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("stdout lines = %v, want exactly 1 (only the grove-managed worktree)", lines)
+	}
+}
+
+// TestWorktreeListFromInsideWorktree is the regression test for the
+// wrong-root bug: with the old RepoRoot()/--show-toplevel resolution, running
+// --list from inside a linked worktree resolved that worktree's own (empty)
+// .worktrees/ and silently returned nothing. It must now return the full set,
+// identical to running from the main checkout.
+func TestWorktreeListFromInsideWorktree(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
+		t.Fatalf("worktree --new fix-auth error = %v", err)
+	}
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "add-tests"}); err != nil {
+		t.Fatalf("worktree --new add-tests error = %v", err)
+	}
+
+	// Run --list from INSIDE one of the created worktrees.
+	t.Chdir(filepath.Join(repo, ".worktrees", "fix-auth"))
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list from inside a worktree error = %v (stderr=%s)", err, stderr)
+	}
+
+	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout lines = %v, want 2 (the full set, listed from inside a worktree)", lines)
+	}
+	got := map[string]bool{}
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("line %q, want exactly 3 tab-separated fields", line)
+		}
+		got[fields[0]] = true
+		// Paths must point under the MAIN root's .worktrees/, not the current
+		// worktree's.
+		if want := filepath.Join(repo, ".worktrees", fields[0]); fields[2] != want {
+			t.Errorf("path for %q = %q, want %q (under the MAIN root)", fields[0], fields[2], want)
+		}
+	}
+	if !got["fix-auth"] || !got["add-tests"] {
+		t.Errorf("listed titles = %v, want both fix-auth and add-tests", got)
+	}
+}
+
+// TestWorktreeNewFromInsideWorktree covers the --new from-inside-a-worktree
+// matrix: placement (under the MAIN root's .worktrees/, not nested inside the
+// current worktree), naming (tmux session after the MAIN repo, not the
+// worktree dir), and the copy-source nuance (a copy_patterns file that exists
+// only in the CURRENT worktree is copied into the new one).
+func TestWorktreeNewFromInsideWorktree(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "first"}); err != nil {
+		t.Fatalf("worktree --new first error = %v", err)
+	}
+	first := filepath.Join(repo, ".worktrees", "first")
+
+	// A copy_patterns file (.env.* matches) that lives ONLY in the current
+	// worktree, not in the main checkout -- so a successful copy proves the
+	// source was the current worktree's toplevel, not the main root.
+	if err := os.WriteFile(filepath.Join(first, ".env.secret"), []byte("worktree-only"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run --new from INSIDE the first worktree.
+	t.Chdir(first)
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "second", "--tmux"})
+	if err != nil {
+		t.Fatalf("grove worktree --new from inside a worktree error = %v (stderr=%s)", err, stderr)
+	}
+
+	// Placement: under the MAIN root, not nested inside the current worktree.
+	wantPath := filepath.Join(repo, ".worktrees", "second")
+	if got := strings.TrimSpace(stdout); got != wantPath {
+		t.Errorf("stdout = %q, want %q (placed under the MAIN root)", got, wantPath)
+	}
+	assertIsDir(t, wantPath)
+	assertMissing(t, filepath.Join(first, ".worktrees"))
+
+	// Naming: session named after the MAIN repo (myrepo), never the worktree.
+	wantSession := "proj-myrepo-second"
+	sawSession := false
+	for _, line := range ft.Lines(t) {
+		if strings.Contains(line, wantSession) {
+			sawSession = true
+		}
+		if strings.Contains(line, "proj-first-") {
+			t.Errorf("tmux invocation %q names the session after the worktree, want the main repo in %q", line, wantSession)
+		}
+	}
+	if !sawSession {
+		t.Errorf("tmux invocations = %v, want the session named %q", ft.Lines(t), wantSession)
+	}
+
+	// Copy source: the file that existed only in the current worktree is copied
+	// into the new worktree (and .git being a file in the current worktree does
+	// not trip the copy scan).
+	assertFileContent(t, filepath.Join(wantPath, ".env.secret"), "worktree-only")
+}
+
+func TestWorktreeListJSON(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
+		t.Fatalf("worktree --new fix-auth error = %v", err)
+	}
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--list", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --list --json error = %v (stderr=%s)", err, stderr)
+	}
+
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &entries); err != nil {
+		t.Fatalf("stdout = %q is not a valid JSON array: %v", stdout, err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %v, want 1", entries)
+	}
+	entry := entries[0]
+	if len(entry) != 3 {
+		t.Errorf("entry = %v, want exactly 3 fields (title, branch, path)", entry)
+	}
+	if entry["title"] != "fix-auth" {
+		t.Errorf("title = %v, want %q", entry["title"], "fix-auth")
+	}
+	if entry["branch"] != "sifatul/fix-auth" {
+		t.Errorf("branch = %v, want %q", entry["branch"], "sifatul/fix-auth")
+	}
+	if entry["path"] != filepath.Join(repo, ".worktrees", "fix-auth") {
+		t.Errorf("path = %v, want %q", entry["path"], filepath.Join(repo, ".worktrees", "fix-auth"))
+	}
+}
+
+func TestWorktreeListJSONEmptyIsEmptyArray(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --list --json error = %v", err)
+	}
+	if got := strings.TrimSpace(stdout); got != "[]" {
+		t.Errorf("stdout = %q, want %q for an empty list", got, "[]")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --new --json
+// ---------------------------------------------------------------------------
+
+// decodeJSONObject parses stdout as exactly one JSON object with no other
+// stdout contamination: the trimmed body must decode fully, and unmarshalling
+// into a map surfaces exactly the keys grove printed.
+func decodeJSONObject(t *testing.T, stdout string) map[string]any {
+	t.Helper()
+	trimmed := strings.TrimSpace(stdout)
+	if strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("stdout = %q, want exactly one line", stdout)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		t.Fatalf("stdout = %q is not valid JSON: %v", stdout, err)
+	}
+	return obj
+}
+
+func TestWorktreeNewJSONFreshCreate(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --json error = %v", err)
+	}
+
+	obj := decodeJSONObject(t, stdout)
+	wantKeys := []string{"path", "branch", "created", "session", "session_created"}
+	if len(obj) != len(wantKeys) {
+		t.Fatalf("object = %v, want exactly the keys %v", obj, wantKeys)
+	}
+	for _, k := range wantKeys {
+		if _, ok := obj[k]; !ok {
+			t.Errorf("object = %v, missing key %q", obj, k)
+		}
+	}
+
+	if obj["path"] != filepath.Join(repo, ".worktrees", "fix-auth") {
+		t.Errorf("path = %v, want %q", obj["path"], filepath.Join(repo, ".worktrees", "fix-auth"))
+	}
+	if obj["branch"] != "sifatul/fix-auth" {
+		t.Errorf("branch = %v, want %q", obj["branch"], "sifatul/fix-auth")
+	}
+	if obj["created"] != true {
+		t.Errorf("created = %v, want true for a fresh worktree", obj["created"])
+	}
+	if obj["session"] != nil {
+		t.Errorf("session = %v, want nil when --tmux was not passed", obj["session"])
+	}
+	if obj["session_created"] != false {
+		t.Errorf("session_created = %v, want false when --tmux was not passed", obj["session_created"])
+	}
+}
+
+func TestWorktreeNewJSONReuseIsNotCreated(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "idempotent"}); err != nil {
+		t.Fatalf("first run error = %v", err)
+	}
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--new", "idempotent", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --json error = %v", err)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["created"] != false {
+		t.Errorf("created = %v, want false when the worktree already existed", obj["created"])
+	}
+}
+
+func TestWorktreeNewJSONWithTmuxFakeSessionCreated(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--new", "tmuxy", "--tmux", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --tmux --json error = %v", err)
+	}
+	obj := decodeJSONObject(t, stdout)
+
+	wantSession := "proj-myrepo-tmuxy"
+	if obj["session"] != wantSession {
+		t.Errorf("session = %v, want %q", obj["session"], wantSession)
+	}
+	if obj["session_created"] != true {
+		t.Errorf("session_created = %v, want true for a freshly created session", obj["session_created"])
+	}
+}
+
+func TestWorktreeNewJSONWithTmuxAbsentIsNullAndStillSucceeds(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	t.Chdir(repo)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "notmux", "--tmux", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --tmux --json error = %v, want success when tmux is absent (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["session"] != nil {
+		t.Errorf("session = %v, want nil when tmux is not on PATH", obj["session"])
+	}
+	if obj["session_created"] != false {
+		t.Errorf("session_created = %v, want false when tmux is not on PATH", obj["session_created"])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree: --new/--list mutual exclusion and neither-flag error
+// ---------------------------------------------------------------------------
+
+func TestWorktreeNewAndListMutuallyExclusive(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	_, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth", "--list"})
+	if err == nil {
+		t.Fatal("grove worktree --new --list error = nil, want a mutual-exclusion error")
+	}
+	if !strings.Contains(err.Error(), "--new") || !strings.Contains(err.Error(), "--list") {
+		t.Errorf("error = %v, want it to mention both --new and --list", err)
+	}
+}
+
+func TestWorktreeListWithTmuxErrors(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	// --tmux applies only to --new; combining it with --list must be rejected
+	// with a clear one-line error (exit 1) rather than silently ignored.
+	_, _, err := runCLI(t, []string{"worktree", "--list", "--tmux"})
+	if err == nil {
+		t.Fatal("grove worktree --list --tmux error = nil, want an error rejecting the combo")
+	}
+	if !strings.Contains(err.Error(), "--tmux") {
+		t.Errorf("error = %v, want it to mention --tmux", err)
+	}
+}
+
+func TestWorktreeNeitherNewNorListErrors(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	_, _, err := runCLI(t, []string{"worktree"})
+	if err == nil {
+		t.Fatal("grove worktree error = nil, want an error when neither --new nor --list is given")
+	}
 }
 
 // branchExists is a minimal, gitx-independent check used only to verify

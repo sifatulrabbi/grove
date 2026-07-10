@@ -52,10 +52,12 @@ func RepoRoot() (string, error) {
 }
 
 // GitCommonDir resolves the git directory shared by all worktrees of the
-// repository containing dir, via `git rev-parse --git-common-dir`. Unlike
-// assuming <root>/.git, this is correct even when dir is itself inside a
-// worktree checkout, where .git is a file (a gitdir pointer) rather than a
-// directory: it always resolves to the main repository's git directory.
+// repository containing dir, via `git rev-parse --git-common-dir`. When dir is
+// empty the command runs in (and any relative result is resolved against) the
+// process's current working directory. Unlike assuming <root>/.git, this is
+// correct even when dir is itself inside a worktree checkout, where .git is a
+// file (a gitdir pointer) rather than a directory: it always resolves to the
+// main repository's git directory.
 func GitCommonDir(dir string) (string, error) {
 	out, err := run(dir, "rev-parse", "--git-common-dir")
 	if err != nil {
@@ -64,7 +66,46 @@ func GitCommonDir(dir string) (string, error) {
 	if filepath.IsAbs(out) {
 		return filepath.Clean(out), nil
 	}
-	return filepath.Join(dir, out), nil
+	// git prints a relative common dir relative to its working directory, so
+	// resolve it there: dir, or the process cwd when dir is empty.
+	base := dir
+	if base == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		base = wd
+	}
+	return filepath.Join(base, out), nil
+}
+
+// MainRepoRoot resolves the top-level directory of the MAIN repository,
+// regardless of whether grove runs in the main checkout, one of its
+// subdirectories, or inside a linked worktree. Whereas RepoRoot
+// (git rev-parse --show-toplevel) returns the *current* worktree's toplevel --
+// which inside a linked worktree is that worktree itself, not the main repo --
+// MainRepoRoot always resolves to the main repository. Worktree placement,
+// naming, and listing key off this so grove behaves identically no matter
+// where it is invoked from.
+//
+// It derives the root from the git common dir (git rev-parse --git-common-dir),
+// which points at the main repository's git directory, and takes its parent.
+// This assumes the conventional layout where the git dir is <root>/.git. A repo
+// created with `git init --separate-git-dir=<elsewhere>` keeps its common dir
+// outside the working tree, so filepath.Dir would not yield the working-tree
+// root there -- an accepted limitation for this personal tool, whose contract
+// is the standard layout.
+func MainRepoRoot() (string, error) {
+	commonDir, err := GitCommonDir("")
+	if err != nil {
+		if strings.Contains(err.Error(), "not a git repository") {
+			return "", errors.New("not inside a git repository")
+		}
+		return "", err
+	}
+	// GitCommonDir returns a cleaned path, so Dir gives the parent directly
+	// even when the common dir came from a relative "../../.git" in a subdir.
+	return filepath.Dir(commonDir), nil
 }
 
 // EnsureExcluded appends pattern as its own line to the repository's local
@@ -146,6 +187,65 @@ func WorktreeList(root string) ([]string, error) {
 		}
 	}
 	return paths, nil
+}
+
+// WorktreeInfo describes one grove-managed worktree: its title (the leaf
+// directory name under .worktrees/), branch (without the refs/heads/
+// prefix), and absolute path.
+type WorktreeInfo struct {
+	Title  string
+	Branch string
+	Path   string
+}
+
+// ListManagedWorktrees returns the grove-managed worktrees registered for the
+// repository at root: those whose path lies under <root>/.worktrees/, parsed
+// from `git worktree list --porcelain`. The repo's own primary working tree
+// (whose path is root itself, not under .worktrees/) is excluded, as is any
+// worktree in a detached-HEAD state (grove always creates worktrees on a
+// branch, so a detached entry could not be one of grove's).
+func ListManagedWorktrees(root string) ([]WorktreeInfo, error) {
+	out, err := run(root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+
+	managedRoot := filepath.Clean(filepath.Join(root, ".worktrees")) + string(filepath.Separator)
+
+	var result []WorktreeInfo
+	var path, branch string
+	flush := func() {
+		defer func() { path, branch = "", "" }()
+		if path == "" || branch == "" {
+			return
+		}
+		if !strings.HasPrefix(path+string(filepath.Separator), managedRoot) {
+			return
+		}
+		result = append(result, WorktreeInfo{
+			Title:  filepath.Base(path),
+			Branch: branch,
+			Path:   path,
+		})
+	}
+
+	// Porcelain output is a series of blocks separated by blank lines, each
+	// starting with a "worktree <path>" line; "branch refs/heads/<name>" is
+	// present for worktrees on a branch and absent for detached/bare ones.
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		case strings.HasPrefix(line, "branch "):
+			b := strings.TrimSpace(strings.TrimPrefix(line, "branch "))
+			branch = strings.TrimPrefix(b, "refs/heads/")
+		case line == "":
+			flush()
+		}
+	}
+	flush()
+	return result, nil
 }
 
 // IsRegisteredWorktree reports whether dir is already registered as a worktree
