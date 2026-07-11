@@ -667,3 +667,61 @@ func TestListManagedWorktreesRespectsPathBoundary(t *testing.T) {
 		}
 	}
 }
+
+// TestListManagedWorktreesStripsRepoPrefix proves the title-derivation for both
+// naming schemes: a new-style dir "<repo>-<title>" reports the title with the
+// "<repo>-" prefix stripped, while an old-style un-prefixed dir (created before
+// the prefix scheme) falls back to reporting its full basename unchanged.
+func TestListManagedWorktreesStripsRepoPrefix(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	repo := filepath.Join(dir, "repo")
+	testutil.InitGitRepo(t, repo)
+
+	// New scheme: dir basename is "<repo>-<title>", so the title is stripped.
+	prefixed := filepath.Join(repo, ".worktrees", "repo-prefixed")
+	if err := AddWorktree(repo, prefixed, "sifatul/prefixed", true); err != nil {
+		t.Fatalf("AddWorktree(repo-prefixed) error = %v", err)
+	}
+	// Old scheme: dir basename does not start with "<repo>-", so the full
+	// basename is used as the title unchanged (the un-prefixed fallback).
+	legacy := filepath.Join(repo, ".worktrees", "legacy-thing")
+	if err := AddWorktree(repo, legacy, "sifatul/legacy-thing", true); err != nil {
+		t.Fatalf("AddWorktree(legacy-thing) error = %v", err)
+	}
+
+	items, err := ListManagedWorktrees(repo)
+	if err != nil {
+		t.Fatalf("ListManagedWorktrees() error = %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("ListManagedWorktrees() = %+v, want exactly 2 entries", items)
+	}
+
+	byTitle := map[string]WorktreeInfo{}
+	for _, it := range items {
+		byTitle[it.Title] = it
+	}
+
+	got1, ok := byTitle["prefixed"]
+	if !ok {
+		t.Fatalf("ListManagedWorktrees() = %+v, want an entry titled %q (with the repo prefix stripped)", items, "prefixed")
+	}
+	if got1.Branch != "sifatul/prefixed" {
+		t.Errorf("prefixed branch = %q, want %q (refs/heads/ stripped)", got1.Branch, "sifatul/prefixed")
+	}
+	if canon(t, got1.Path) != canon(t, prefixed) {
+		t.Errorf("prefixed path = %q, want %q", got1.Path, prefixed)
+	}
+
+	got2, ok := byTitle["legacy-thing"]
+	if !ok {
+		t.Fatalf("ListManagedWorktrees() = %+v, want an entry titled %q (un-prefixed fallback)", items, "legacy-thing")
+	}
+	if got2.Branch != "sifatul/legacy-thing" {
+		t.Errorf("legacy-thing branch = %q, want %q (refs/heads/ stripped)", got2.Branch, "sifatul/legacy-thing")
+	}
+	if canon(t, got2.Path) != canon(t, legacy) {
+		t.Errorf("legacy-thing path = %q, want %q", got2.Path, legacy)
+	}
+}

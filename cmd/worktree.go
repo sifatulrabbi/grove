@@ -21,7 +21,7 @@ func newWorktreeCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "worktree (--new <title> [--tmux] | --list) [--json]",
 		Short: "Prepare or list git worktrees for a task branch",
-		Long: "Create (or reuse) a git worktree at <repo-root>/.worktrees/<title>\n" +
+		Long: "Create (or reuse) a git worktree at <repo-root>/.worktrees/<repo>-<title>\n" +
 			"on branch <branch_prefix><title>, seed it with local files matching\n" +
 			"copy_patterns, and create the create_dirs scaffold. Idempotent.\n\n" +
 			"The .worktrees/ directory lives inside the repo, so grove ensures it is\n" +
@@ -108,7 +108,7 @@ func runWorktreeNew(title string, useTmux, useJSON bool) error {
 		return err
 	}
 	repoName := filepath.Base(root)
-	worktreeDir := filepath.Join(root, ".worktrees", title)
+	worktreeDir := filepath.Join(root, ".worktrees", repoName+"-"+title)
 	branch := cfg.BranchPrefix + title
 
 	// .worktrees/ now lives inside the repo, so git would otherwise report it

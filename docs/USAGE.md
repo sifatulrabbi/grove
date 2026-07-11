@@ -25,11 +25,12 @@ cd "$(grove new my-app --work=acme)"
 Create (or reuse) a git worktree for a task branch. Must be run from anywhere inside a git repository — a subdirectory, or even inside another linked worktree.
 
 - `<title>` must be a slug: letters, digits, `-`, `_`, `.` only (no spaces or `/`), must not start with `-` or `.`, and must not contain `..`.
-- The worktree is created at `<main-repo-root>/.worktrees/<title>` — inside the repository. The main repository root is resolved via `git rev-parse --git-common-dir` (not `--show-toplevel`), so placement, the tmux session name, and `--list` are identical whether grove runs in the main checkout, a subdirectory, or inside another linked worktree; running from inside a worktree never nests a second `.worktrees/`. grove ensures `.worktrees/` is ignored via the repo's local, untracked `.git/info/exclude`, never the tracked `.gitignore`, so a new worktree never shows up as untracked in `git status`.
+- The worktree is created at `<main-repo-root>/.worktrees/<repo>-<title>` — inside the repository, where `<repo>` is the main repository's directory name (the same name used in the tmux session below). The main repository root is resolved via `git rev-parse --git-common-dir` (not `--show-toplevel`), so placement, the tmux session name, and `--list` are identical whether grove runs in the main checkout, a subdirectory, or inside another linked worktree; running from inside a worktree never nests a second `.worktrees/`. grove ensures `.worktrees/` is ignored via the repo's local, untracked `.git/info/exclude`, never the tracked `.gitignore`, so a new worktree never shows up as untracked in `git status`.
 - The branch is `<branch_prefix><title>` (default prefix `sifatul/`, e.g. `sifatul/fix-auth`). If that branch already exists it is checked out into the worktree; otherwise it is created from the current `HEAD`.
 - Local files matching `copy_patterns` (default `.env`, `.env.*`, `CLAUDE.local.md`) are copied into the worktree, scanned recursively (skipping `.git`, `node_modules`, `.worktrees`, and the `create_dirs`) with relative paths preserved. The copy source is the *current* worktree's toplevel (`git rev-parse --show-toplevel`, i.e. wherever you ran the command), not necessarily the main checkout: when you hand off from an active linked worktree the freshest local files live there, and the new branch is created from the current `HEAD` anyway. Existing files in the worktree are never overwritten — useful because git-ignored files like `.env` don't come across with the worktree checkout. Skipping `.worktrees` keeps files from previously created worktrees (e.g. their copied `.env`) from being re-scanned and copied into a new one.
 - The `create_dirs` scaffold (default `.planning/`, `.tmp/`) is created inside the worktree.
 - The command is idempotent: re-running it reuses an existing worktree and re-copies only missing files.
+- Worktrees created before the `<repo>-` prefix existed keep their old, un-prefixed directory names; grove never renames or migrates them. Since reuse keys off the new prefixed path, re-running `--new` with such a title creates a fresh (prefixed) worktree rather than reusing the old one — and if that title's branch is still checked out in the old worktree, git refuses the add and grove reports the error. Remove the old worktree or pick a new title.
 
 The worktree path is printed to stdout.
 
@@ -52,7 +53,7 @@ If `tmux` is not found on `PATH`, the session step is skipped entirely with a on
 With `--json`, `--new` prints a single JSON object to stdout instead of the plain path, and no other text touches stdout (human-readable logging still goes to stderr as usual):
 
 ```json
-{"path": "/repo/.worktrees/fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": null, "session_created": false}
+{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": null, "session_created": false}
 ```
 
 - `created` is `false` when the worktree already existed and was reused (idempotent re-run) rather than freshly created.
@@ -62,7 +63,7 @@ With `--json`, `--new` prints a single JSON object to stdout instead of the plai
 Example, e.g. with `--tmux` and a fresh session:
 
 ```json
-{"path": "/repo/.worktrees/fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true}
+{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true}
 ```
 
 ### `grove worktree --list [--json]`
@@ -72,8 +73,8 @@ List the grove-managed worktrees for the current repo — those registered under
 Plain output is one worktree per line, tab-separated `<title>\t<branch>\t<path>` (the branch is printed without its `refs/heads/` prefix), sorted by title:
 
 ```
-add-tests	sifatul/add-tests	/repo/.worktrees/add-tests
-fix-auth	sifatul/fix-auth	/repo/.worktrees/fix-auth
+add-tests	sifatul/add-tests	/home/you/myrepo/.worktrees/myrepo-add-tests
+fix-auth	sifatul/fix-auth	/home/you/myrepo/.worktrees/myrepo-fix-auth
 ```
 
 If there are no grove-managed worktrees, stdout is empty (nothing is printed) and grove exits `0`, with an optional "no worktrees" notice on stderr. A worktree that was registered outside `.worktrees/` (e.g. via raw `git worktree add` elsewhere) is never listed, even though it's a perfectly valid git worktree.
@@ -81,7 +82,7 @@ If there are no grove-managed worktrees, stdout is empty (nothing is printed) an
 With `--json`, stdout is a JSON array instead:
 
 ```json
-[{"title": "add-tests", "branch": "sifatul/add-tests", "path": "/repo/.worktrees/add-tests"}, {"title": "fix-auth", "branch": "sifatul/fix-auth", "path": "/repo/.worktrees/fix-auth"}]
+[{"title": "add-tests", "branch": "sifatul/add-tests", "path": "/home/you/myrepo/.worktrees/myrepo-add-tests"}, {"title": "fix-auth", "branch": "sifatul/fix-auth", "path": "/home/you/myrepo/.worktrees/myrepo-fix-auth"}]
 ```
 
 An empty list is printed as `[]` rather than nothing, so the output is always valid JSON.

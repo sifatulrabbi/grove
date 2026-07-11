@@ -298,7 +298,7 @@ func TestWorktreeNewFullFlow(t *testing.T) {
 		t.Fatalf("grove worktree --new error = %v (stderr=%s)", err, stderr)
 	}
 
-	wt := filepath.Join(repo, ".worktrees", "fix-auth")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-fix-auth")
 	if got := strings.TrimSpace(stdout); got != wt {
 		t.Errorf("stdout = %q, want %q", got, wt)
 	}
@@ -388,7 +388,7 @@ func TestWorktreeNewIdempotentReRun(t *testing.T) {
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "idempotent"}); err != nil {
 		t.Fatalf("first run error = %v", err)
 	}
-	wt := filepath.Join(repo, ".worktrees", "idempotent")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-idempotent")
 	assertIsDir(t, wt)
 
 	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "idempotent"})
@@ -444,7 +444,7 @@ func TestWorktreeNewFromNestedSubdir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
-	want := filepath.Join(repo, ".worktrees", "from-nested")
+	want := filepath.Join(repo, ".worktrees", "myrepo-from-nested")
 	if got := strings.TrimSpace(stdout); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
@@ -467,7 +467,7 @@ copy_patterns = ["*.secret"]
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
 
-	wt := filepath.Join(repo, ".worktrees", "feature")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-feature")
 
 	if ok, err := branchExists(t, repo, "wip/feature"); err != nil || !ok {
 		t.Errorf("branch wip/feature should exist, got %v, %v", ok, err)
@@ -498,7 +498,7 @@ func TestWorktreeNewExistingBranchReused(t *testing.T) {
 		t.Fatalf("grove worktree --new error = %v", err)
 	}
 
-	wt := filepath.Join(repo, ".worktrees", "pre-existing")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-pre-existing")
 	assertIsDir(t, wt)
 	if ok, err := branchExists(t, repo, "sifatul/pre-existing"); err != nil || !ok {
 		t.Errorf("branch sifatul/pre-existing should exist, got %v, %v", ok, err)
@@ -514,7 +514,7 @@ func TestWorktreeNewTmuxCreatesSessionAndWindowsNoAttach(t *testing.T) {
 	ft := testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
-	wt := filepath.Join(repo, ".worktrees", "tmuxy")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-tmuxy")
 	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "tmuxy", "--tmux"})
 	if err != nil {
 		t.Fatalf("grove worktree --new --tmux error = %v (stderr=%s)", err, stderr)
@@ -585,7 +585,7 @@ func TestWorktreeNewTmuxNotInstalledSkipsGracefully(t *testing.T) {
 	t.Setenv("PATH", testutil.PathWithoutRealTmux())
 	t.Chdir(repo)
 
-	wt := filepath.Join(repo, ".worktrees", "notmux")
+	wt := filepath.Join(repo, ".worktrees", "myrepo-notmux")
 	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "notmux", "--tmux"})
 	if err != nil {
 		t.Fatalf("grove worktree --new --tmux error = %v, want success when tmux is absent (stderr=%s)", err, stderr)
@@ -638,8 +638,8 @@ func TestWorktreeListShowsCreatedWorktrees(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"fix-auth":  "fix-auth\tsifatul/fix-auth\t" + filepath.Join(repo, ".worktrees", "fix-auth"),
-		"add-tests": "add-tests\tsifatul/add-tests\t" + filepath.Join(repo, ".worktrees", "add-tests"),
+		"fix-auth":  "fix-auth\tsifatul/fix-auth\t" + filepath.Join(repo, ".worktrees", "myrepo-fix-auth"),
+		"add-tests": "add-tests\tsifatul/add-tests\t" + filepath.Join(repo, ".worktrees", "myrepo-add-tests"),
 	}
 	for _, line := range lines {
 		fields := strings.Split(line, "\t")
@@ -702,7 +702,7 @@ func TestWorktreeListFromInsideWorktree(t *testing.T) {
 	}
 
 	// Run --list from INSIDE one of the created worktrees.
-	t.Chdir(filepath.Join(repo, ".worktrees", "fix-auth"))
+	t.Chdir(filepath.Join(repo, ".worktrees", "myrepo-fix-auth"))
 	stdout, stderr, err := runCLI(t, []string{"worktree", "--list"})
 	if err != nil {
 		t.Fatalf("grove worktree --list from inside a worktree error = %v (stderr=%s)", err, stderr)
@@ -721,7 +721,7 @@ func TestWorktreeListFromInsideWorktree(t *testing.T) {
 		got[fields[0]] = true
 		// Paths must point under the MAIN root's .worktrees/, not the current
 		// worktree's.
-		if want := filepath.Join(repo, ".worktrees", fields[0]); fields[2] != want {
+		if want := filepath.Join(repo, ".worktrees", "myrepo-"+fields[0]); fields[2] != want {
 			t.Errorf("path for %q = %q, want %q (under the MAIN root)", fields[0], fields[2], want)
 		}
 	}
@@ -743,7 +743,7 @@ func TestWorktreeNewFromInsideWorktree(t *testing.T) {
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "first"}); err != nil {
 		t.Fatalf("worktree --new first error = %v", err)
 	}
-	first := filepath.Join(repo, ".worktrees", "first")
+	first := filepath.Join(repo, ".worktrees", "myrepo-first")
 
 	// A copy_patterns file (.env.* matches) that lives ONLY in the current
 	// worktree, not in the main checkout -- so a successful copy proves the
@@ -760,7 +760,7 @@ func TestWorktreeNewFromInsideWorktree(t *testing.T) {
 	}
 
 	// Placement: under the MAIN root, not nested inside the current worktree.
-	wantPath := filepath.Join(repo, ".worktrees", "second")
+	wantPath := filepath.Join(repo, ".worktrees", "myrepo-second")
 	if got := strings.TrimSpace(stdout); got != wantPath {
 		t.Errorf("stdout = %q, want %q (placed under the MAIN root)", got, wantPath)
 	}
@@ -818,8 +818,8 @@ func TestWorktreeListJSON(t *testing.T) {
 	if entry["branch"] != "sifatul/fix-auth" {
 		t.Errorf("branch = %v, want %q", entry["branch"], "sifatul/fix-auth")
 	}
-	if entry["path"] != filepath.Join(repo, ".worktrees", "fix-auth") {
-		t.Errorf("path = %v, want %q", entry["path"], filepath.Join(repo, ".worktrees", "fix-auth"))
+	if entry["path"] != filepath.Join(repo, ".worktrees", "myrepo-fix-auth") {
+		t.Errorf("path = %v, want %q", entry["path"], filepath.Join(repo, ".worktrees", "myrepo-fix-auth"))
 	}
 }
 
@@ -876,8 +876,8 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 		}
 	}
 
-	if obj["path"] != filepath.Join(repo, ".worktrees", "fix-auth") {
-		t.Errorf("path = %v, want %q", obj["path"], filepath.Join(repo, ".worktrees", "fix-auth"))
+	if obj["path"] != filepath.Join(repo, ".worktrees", "myrepo-fix-auth") {
+		t.Errorf("path = %v, want %q", obj["path"], filepath.Join(repo, ".worktrees", "myrepo-fix-auth"))
 	}
 	if obj["branch"] != "sifatul/fix-auth" {
 		t.Errorf("branch = %v, want %q", obj["branch"], "sifatul/fix-auth")

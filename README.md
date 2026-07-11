@@ -38,7 +38,7 @@ This writes the skill to both `~/.claude/skills/grove/SKILL.md` (Claude Code) an
 ## Caveats
 
 - grove never bundles its own git implementation — it wraps the `git` binary on your `PATH` via subprocess calls, so behaviour (and any quirks) follows your installed git version and configuration exactly.
-- New worktrees live inside the repository, at `<repo-root>/.worktrees/<title>`. grove auto-ignores `.worktrees/` for you via the repo's local `.git/info/exclude`, so it never dirties `git status`. This is a local-only ignore (like a personal exclude rule), not the tracked `.gitignore` — grove never edits that file.
+- New worktrees live inside the repository, at `<repo-root>/.worktrees/<repo>-<title>`, where `<repo>` is the repository's directory name. grove auto-ignores `.worktrees/` for you via the repo's local `.git/info/exclude`, so it never dirties `git status`. This is a local-only ignore (like a personal exclude rule), not the tracked `.gitignore` — grove never edits that file.
 - Files copied into a new worktree (e.g. `.env`, `CLAUDE.local.md`) are point-in-time copies, not a live sync: once copied they no longer track changes to the source repo's files, and an existing file already present in the worktree is never overwritten on a later re-run.
 - Exotic file permission bits (e.g. 0666 or 0777) on a copied file are subject to your umask at copy time, so the copy's permissions can end up more restrictive than the source's.
 - `--tmux` only prepares a detached tmux session for the worktree — grove never attaches or switches you into it. It prints a ready message with the `tmux attach` command to run yourself, then exits normally. If `tmux` isn't on your `PATH`, the session step is skipped with a notice instead of failing the command.

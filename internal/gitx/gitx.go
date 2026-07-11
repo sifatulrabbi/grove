@@ -189,9 +189,10 @@ func WorktreeList(root string) ([]string, error) {
 	return paths, nil
 }
 
-// WorktreeInfo describes one grove-managed worktree: its title (the leaf
-// directory name under .worktrees/), branch (without the refs/heads/
-// prefix), and absolute path.
+// WorktreeInfo describes one grove-managed worktree: its title (the directory
+// basename under .worktrees/ with the "<repo>-" prefix stripped, falling back
+// to the full basename for dirs that predate the prefix scheme), branch
+// (without the refs/heads/ prefix), and absolute path.
 type WorktreeInfo struct {
 	Title  string
 	Branch string
@@ -211,6 +212,7 @@ func ListManagedWorktrees(root string) ([]WorktreeInfo, error) {
 	}
 
 	managedRoot := filepath.Clean(filepath.Join(root, ".worktrees")) + string(filepath.Separator)
+	repoName := filepath.Base(root)
 
 	var result []WorktreeInfo
 	var path, branch string
@@ -223,7 +225,10 @@ func ListManagedWorktrees(root string) ([]WorktreeInfo, error) {
 			return
 		}
 		result = append(result, WorktreeInfo{
-			Title:  filepath.Base(path),
+			// TrimPrefix leaves the basename unchanged when it does not start
+			// with "<repo>-", which is the required fallback for old-style
+			// un-prefixed dirs created before the prefix scheme.
+			Title:  strings.TrimPrefix(filepath.Base(path), repoName+"-"),
 			Branch: branch,
 			Path:   path,
 		})
