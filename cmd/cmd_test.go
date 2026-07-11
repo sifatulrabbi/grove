@@ -8,9 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sifatulrabbi/grove/internal/testutil"
 )
+
+// Shrink the folder-trust watcher's polling so the command-layer tests never
+// incur real multi-second waits. This runs only in the test binary; the
+// production grove binary keeps the package defaults (400ms / trust_prompt_wait
+// seconds).
+func init() {
+	trustPollInterval = 1 * time.Millisecond
+	trustPollTimeoutOverride = 50 * time.Millisecond
+}
 
 // This file integration-tests grove's command layer end to end, in-process,
 // against real fixture git repositories and real fixture $HOME/$XDG_CONFIG_HOME
@@ -288,6 +298,22 @@ func fixtureRepo(t *testing.T) (home, repo string) {
 	return home, repo
 }
 
+// cleanFixtureRepo builds a minimal git repo (just the initial commit) whose
+// basename is "repo", with an isolated fake HOME. Because the default
+// copy_patterns match nothing here, a worktree created from it has no copied
+// untracked files -- so `git worktree remove` succeeds without --force. This is
+// the fixture the clean-removal (--rm) tests need; fixtureRepo deliberately
+// seeds untracked files (.env.local, CLAUDE.local.md) that make git refuse a
+// non-forced remove, which is the correct real-world behaviour.
+func cleanFixtureRepo(t *testing.T) (home, repo string) {
+	t.Helper()
+	testutil.RequireGit(t)
+	home = fakeHome(t)
+	repo = filepath.Join(testutil.ItestDir(t), "repo")
+	testutil.InitGitRepo(t, repo)
+	return home, repo
+}
+
 func TestWorktreeNewFullFlow(t *testing.T) {
 	home, repo := fixtureRepo(t)
 	_ = home
@@ -522,11 +548,11 @@ func TestWorktreeNewTmuxCreatesSessionAndWindowsNoAttach(t *testing.T) {
 
 	wantSession := "proj-myrepo-tmuxy"
 	wantLines := []string{
-		"has-session -t " + wantSession, // setupTmux always probes before creating
+		"has-session -t =" + wantSession, // exact-match probe before creating
 		"new-session -d -s " + wantSession + " -n edit -c " + wt,
-		"new-window -t " + wantSession + " -n shell -c " + wt,
-		"new-window -t " + wantSession + " -n server -c " + wt,
-		"new-window -t " + wantSession + " -n claude -c " + wt,
+		"new-window -t =" + wantSession + " -n shell -c " + wt,
+		"new-window -t =" + wantSession + " -n server -c " + wt,
+		"new-window -t =" + wantSession + " -n claude -c " + wt,
 	}
 	got := ft.Lines(t)
 	if len(got) != len(wantLines) {
@@ -605,6 +631,7 @@ func TestWorktreeNewTmuxNotInstalledSkipsGracefully(t *testing.T) {
 
 func TestWorktreeListEmptyRepo(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
@@ -618,6 +645,10 @@ func TestWorktreeListEmptyRepo(t *testing.T) {
 
 func TestWorktreeListShowsCreatedWorktrees(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	// A fake tmux with no live sessions: every worktree here is created without
+	// --tmux, so both new columns must read "-" (no session). Using the stub
+	// keeps the probe off the real tmux server.
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
@@ -638,13 +669,13 @@ func TestWorktreeListShowsCreatedWorktrees(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"fix-auth":  "fix-auth\tsifatul/fix-auth\t" + filepath.Join(repo, ".worktrees", "myrepo-fix-auth"),
-		"add-tests": "add-tests\tsifatul/add-tests\t" + filepath.Join(repo, ".worktrees", "myrepo-add-tests"),
+		"fix-auth":  "fix-auth\tsifatul/fix-auth\t" + filepath.Join(repo, ".worktrees", "myrepo-fix-auth") + "\t-\t-",
+		"add-tests": "add-tests\tsifatul/add-tests\t" + filepath.Join(repo, ".worktrees", "myrepo-add-tests") + "\t-\t-",
 	}
 	for _, line := range lines {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("line %q, want exactly 3 tab-separated fields", line)
+		if len(fields) != 5 {
+			t.Fatalf("line %q, want exactly 5 tab-separated fields (title, branch, path, session, claude)", line)
 		}
 		w, ok := want[fields[0]]
 		if !ok {
@@ -662,6 +693,7 @@ func TestWorktreeListShowsCreatedWorktrees(t *testing.T) {
 
 func TestWorktreeListExcludesWorktreeOutsideDotWorktrees(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
@@ -692,6 +724,7 @@ func TestWorktreeListExcludesWorktreeOutsideDotWorktrees(t *testing.T) {
 // identical to running from the main checkout.
 func TestWorktreeListFromInsideWorktree(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
@@ -715,8 +748,8 @@ func TestWorktreeListFromInsideWorktree(t *testing.T) {
 	got := map[string]bool{}
 	for _, line := range lines {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("line %q, want exactly 3 tab-separated fields", line)
+		if len(fields) != 5 {
+			t.Fatalf("line %q, want exactly 5 tab-separated fields", line)
 		}
 		got[fields[0]] = true
 		// Paths must point under the MAIN root's .worktrees/, not the current
@@ -790,6 +823,7 @@ func TestWorktreeNewFromInsideWorktree(t *testing.T) {
 
 func TestWorktreeListJSON(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth"}); err != nil {
@@ -809,8 +843,14 @@ func TestWorktreeListJSON(t *testing.T) {
 		t.Fatalf("entries = %v, want 1", entries)
 	}
 	entry := entries[0]
-	if len(entry) != 3 {
-		t.Errorf("entry = %v, want exactly 3 fields (title, branch, path)", entry)
+	wantKeys := []string{"title", "branch", "path", "session", "session_active", "claude_running"}
+	if len(entry) != len(wantKeys) {
+		t.Errorf("entry = %v, want exactly the keys %v", entry, wantKeys)
+	}
+	for _, k := range wantKeys {
+		if _, ok := entry[k]; !ok {
+			t.Errorf("entry = %v, missing key %q", entry, k)
+		}
 	}
 	if entry["title"] != "fix-auth" {
 		t.Errorf("title = %v, want %q", entry["title"], "fix-auth")
@@ -821,10 +861,22 @@ func TestWorktreeListJSON(t *testing.T) {
 	if entry["path"] != filepath.Join(repo, ".worktrees", "myrepo-fix-auth") {
 		t.Errorf("path = %v, want %q", entry["path"], filepath.Join(repo, ".worktrees", "myrepo-fix-auth"))
 	}
+	// No session was created for this worktree, so session is null and both
+	// status flags are false.
+	if entry["session"] != nil {
+		t.Errorf("session = %v, want null when no tmux session exists", entry["session"])
+	}
+	if entry["session_active"] != false {
+		t.Errorf("session_active = %v, want false when no tmux session exists", entry["session_active"])
+	}
+	if entry["claude_running"] != false {
+		t.Errorf("claude_running = %v, want false when no tmux session exists", entry["claude_running"])
+	}
 }
 
 func TestWorktreeListJSONEmptyIsEmptyArray(t *testing.T) {
 	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
 
 	stdout, _, err := runCLI(t, []string{"worktree", "--list", "--json"})
@@ -866,7 +918,7 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 	}
 
 	obj := decodeJSONObject(t, stdout)
-	wantKeys := []string{"path", "branch", "created", "session", "session_created"}
+	wantKeys := []string{"path", "branch", "created", "session", "session_created", "handoff_seeded", "claude_launched", "trust_prompt_accepted"}
 	if len(obj) != len(wantKeys) {
 		t.Fatalf("object = %v, want exactly the keys %v", obj, wantKeys)
 	}
@@ -874,6 +926,9 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 		if _, ok := obj[k]; !ok {
 			t.Errorf("object = %v, missing key %q", obj, k)
 		}
+	}
+	if obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false when --open-claude was not passed", obj["trust_prompt_accepted"])
 	}
 
 	if obj["path"] != filepath.Join(repo, ".worktrees", "myrepo-fix-auth") {
@@ -890,6 +945,12 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 	}
 	if obj["session_created"] != false {
 		t.Errorf("session_created = %v, want false when --tmux was not passed", obj["session_created"])
+	}
+	if obj["handoff_seeded"] != false {
+		t.Errorf("handoff_seeded = %v, want false when --goal was not passed", obj["handoff_seeded"])
+	}
+	if obj["claude_launched"] != false {
+		t.Errorf("claude_launched = %v, want false when --open-claude was not passed", obj["claude_launched"])
 	}
 }
 
@@ -946,6 +1007,1003 @@ func TestWorktreeNewJSONWithTmuxAbsentIsNullAndStillSucceeds(t *testing.T) {
 	}
 	if obj["session_created"] != false {
 		t.Errorf("session_created = %v, want false when tmux is not on PATH", obj["session_created"])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --new --open-claude / --goal (slice A)
+// ---------------------------------------------------------------------------
+
+// containsLine reports whether any recorded tmux invocation exactly equals want.
+func containsLine(lines []string, want string) bool {
+	for _, l := range lines {
+		if l == want {
+			return true
+		}
+	}
+	return false
+}
+
+// countWithPrefix counts recorded tmux invocations starting with prefix.
+func countWithPrefix(lines []string, prefix string) int {
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestWorktreeNewOpenClaudeImpliesTmuxAndLaunchesWhenIdle(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// --open-claude without --tmux: it must still prepare a session (implies
+	// --tmux) and then launch, since the fresh pane is an idle shell.
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+
+	obj := decodeJSONObject(t, stdout)
+	if obj["session"] != "proj-myrepo-agent" {
+		t.Errorf("session = %v, want proj-myrepo-agent (--open-claude implies --tmux)", obj["session"])
+	}
+	if obj["claude_launched"] != true {
+		t.Errorf("claude_launched = %v, want true when launched into an idle pane", obj["claude_launched"])
+	}
+
+	lines := ft.Lines(t)
+	if countWithPrefix(lines, "new-session") != 1 {
+		t.Errorf("new-session count = %d, want 1 (session prepared)", countWithPrefix(lines, "new-session"))
+	}
+	// Exactly one literal send-keys line plus one Enter, into the claude window,
+	// using the "=" exact-match target.
+	target := "=proj-myrepo-agent:claude"
+	q := "'/goal achieve the goal(s) in @.planning/HANDOFF.md'"
+	wantLine := "if command -v claude-fable >/dev/null 2>&1; then claude-fable " + q + "; else claude " + q + "; fi"
+	if !containsLine(lines, "send-keys -t "+target+" -l "+wantLine) {
+		t.Errorf("tmux invocations = %v\nwant a literal send-keys line: %q", lines, "send-keys -t "+target+" -l "+wantLine)
+	}
+	if !containsLine(lines, "send-keys -t "+target+" Enter") {
+		t.Errorf("tmux invocations = %v\nwant a separate Enter send-keys to %q", lines, target)
+	}
+	// The stderr notice uses the plain (un-prefixed) target for readability.
+	if !strings.Contains(stderr, "launched claude in proj-myrepo-agent:claude") {
+		t.Errorf("stderr = %q, want it to mention launching claude", stderr)
+	}
+}
+
+// TestWorktreeNewOpenClaudePlaceholdersAndQuoting is the exact-line assertion:
+// a title containing a dot, a kickoff message with all three placeholders and
+// an embedded single quote, and non-default command/fallback -- all reproduced
+// verbatim with rigorous single-quote escaping.
+func TestWorktreeNewOpenClaudePlaceholdersAndQuoting(t *testing.T) {
+	home, repo := fixtureRepo(t)
+	writeConfig(t, home, `
+claude_command  = "my-claude"
+claude_fallback = "claude-stable"
+kickoff_message = "/start {title} on {branch} at {path} -- it's go time"
+`)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	title := "fix.auth" // note the dot
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", title, "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["claude_launched"] != true {
+		t.Errorf("claude_launched = %v, want true", obj["claude_launched"])
+	}
+
+	wtPath := filepath.Join(repo, ".worktrees", "myrepo-"+title)
+	branch := "sifatul/" + title
+	// Build the expected line independently of the production helpers, so this
+	// pins the exact wire format (including the '\'' single-quote escaping).
+	msg := "/start " + title + " on " + branch + " at " + wtPath + " -- it's go time"
+	escaped := "'" + strings.ReplaceAll(msg, "'", `'\''`) + "'"
+	wantLine := "if command -v my-claude >/dev/null 2>&1; then my-claude " + escaped + "; else claude-stable " + escaped + "; fi"
+	target := "=proj-myrepo-" + title + ":claude"
+
+	if !containsLine(ft.Lines(t), "send-keys -t "+target+" -l "+wantLine) {
+		t.Errorf("tmux invocations = %v\nwant literal line: %q", ft.Lines(t), "send-keys -t "+target+" -l "+wantLine)
+	}
+	// Sanity: the embedded quote was escaped, not left bare inside the wrapper.
+	if !strings.Contains(escaped, `it'\''s`) {
+		t.Fatalf("test bug: expected escaped message to contain the '\\'' idiom, got %q", escaped)
+	}
+}
+
+func TestWorktreeNewOpenClaudeBusyPaneSkips(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	// The claude pane is busy (a non-shell command) before we ever run, so the
+	// guard must refuse to launch a second Claude.
+	ft.SetPaneCommand(t, "node")
+	t.Chdir(repo)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v, want success (exit 0) even when the pane is busy (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["claude_launched"] != false {
+		t.Errorf("claude_launched = %v, want false when the pane is busy", obj["claude_launched"])
+	}
+	if !strings.Contains(stderr, "claude already running in proj-myrepo-agent:claude") {
+		t.Errorf("stderr = %q, want it to note claude is already running", stderr)
+	}
+	// Nothing must have been typed into the window.
+	if n := countWithPrefix(ft.Lines(t), "send-keys"); n != 0 {
+		t.Errorf("send-keys invocations = %d, want 0 when the guard skips the launch", n)
+	}
+}
+
+func TestWorktreeNewOpenClaudeIdempotentReRun(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Run 1: fresh, idle pane -> session created, claude launched.
+	stdout, _, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("first run error = %v", err)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["claude_launched"] != true {
+		t.Errorf("run 1 claude_launched = %v, want true", obj["claude_launched"])
+	}
+
+	// Run 2: session reused, and Claude is now running (busy pane) -> no relaunch.
+	ft.SetPaneCommand(t, "node")
+	stdout2, stderr2, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("second run error = %v (stderr=%s)", err, stderr2)
+	}
+	obj2 := decodeJSONObject(t, stdout2)
+	if obj2["created"] != false {
+		t.Errorf("run 2 created = %v, want false (worktree reused)", obj2["created"])
+	}
+	if obj2["session_created"] != false {
+		t.Errorf("run 2 session_created = %v, want false (session reused)", obj2["session_created"])
+	}
+	if obj2["claude_launched"] != false {
+		t.Errorf("run 2 claude_launched = %v, want false (already running)", obj2["claude_launched"])
+	}
+	// Exactly one launch across both runs.
+	if n := countWithPrefix(ft.Lines(t), "send-keys -t =proj-myrepo-agent:claude -l "); n != 1 {
+		t.Errorf("literal send-keys count across both runs = %d, want exactly 1", n)
+	}
+}
+
+func TestWorktreeNewOpenClaudeTmuxAbsentSkipsGracefully(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	t.Chdir(repo)
+
+	wt := filepath.Join(repo, ".worktrees", "myrepo-agent")
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v, want success when tmux is absent (stderr=%s)", err, stderr)
+	}
+	if !strings.Contains(stderr, "skipping") {
+		t.Errorf("stderr = %q, want it to mention skipping session setup", stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["session"] != nil {
+		t.Errorf("session = %v, want nil when tmux is absent", obj["session"])
+	}
+	if obj["claude_launched"] != false {
+		t.Errorf("claude_launched = %v, want false when tmux is absent", obj["claude_launched"])
+	}
+	assertIsDir(t, wt) // the worktree itself is still created
+}
+
+func TestWorktreeNewGoalSeedsHandoff(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--goal", "ship the launcher", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --goal error = %v (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["handoff_seeded"] != true {
+		t.Errorf("handoff_seeded = %v, want true", obj["handoff_seeded"])
+	}
+	// --goal without --open-claude must not launch anything.
+	if obj["claude_launched"] != false {
+		t.Errorf("claude_launched = %v, want false (no --open-claude)", obj["claude_launched"])
+	}
+
+	handoff := filepath.Join(repo, ".worktrees", "myrepo-agent", ".planning", "HANDOFF.md")
+	assertIsFile(t, handoff)
+	b, err := os.ReadFile(handoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "ship the launcher") {
+		t.Errorf("HANDOFF.md = %q, want it to contain the goal text", string(b))
+	}
+	if !strings.Contains(string(b), "## Goal") {
+		t.Errorf("HANDOFF.md = %q, want the Goal section heading", string(b))
+	}
+}
+
+func TestWorktreeNewGoalNeverOverwritesExistingHandoff(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	// First run seeds the note.
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "agent", "--goal", "first goal"}); err != nil {
+		t.Fatalf("first run error = %v", err)
+	}
+	handoff := filepath.Join(repo, ".worktrees", "myrepo-agent", ".planning", "HANDOFF.md")
+	// Overwrite it with hand-edited content.
+	if err := os.WriteFile(handoff, []byte("HAND EDITED, DO NOT CLOBBER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-run with a different goal: the existing note must survive untouched.
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--goal", "second goal", "--json"})
+	if err != nil {
+		t.Fatalf("second run error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["handoff_seeded"] != false {
+		t.Errorf("handoff_seeded = %v, want false when a note already exists", obj["handoff_seeded"])
+	}
+	assertFileContent(t, handoff, "HAND EDITED, DO NOT CLOBBER\n")
+	if !strings.Contains(stderr, "already exists") {
+		t.Errorf("stderr = %q, want it to note the handoff already exists", stderr)
+	}
+}
+
+func TestWorktreeGoalRequiresNew(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	_, _, err := runCLI(t, []string{"worktree", "--list", "--goal", "x"})
+	if err == nil {
+		t.Fatal("grove worktree --list --goal error = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "--goal") {
+		t.Errorf("error = %v, want it to mention --goal", err)
+	}
+}
+
+func TestWorktreeOpenClaudeRequiresNew(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	_, _, err := runCLI(t, []string{"worktree", "--list", "--open-claude"})
+	if err == nil {
+		t.Fatal("grove worktree --list --open-claude error = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "--open-claude") {
+		t.Errorf("error = %v, want it to mention --open-claude", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --new --open-claude: folder-trust watcher
+// ---------------------------------------------------------------------------
+
+// enterSends counts send-keys Enter invocations to the given (=-prefixed)
+// target -- one is the launch-line Enter; the trust watcher adds at most one.
+func enterSends(lines []string, target string) int {
+	return countWithPrefix(lines, "send-keys -t "+target+" Enter")
+}
+
+// defaultKickoff is the built-in kickoff_message (no placeholders, so it is sent
+// verbatim), used to build a realistic launch-line echo below.
+const defaultKickoff = "/goal achieve the goal(s) in @.planning/HANDOFF.md"
+
+// launchEchoFrame is the pane content grove's OWN launch line produces the
+// instant it is typed: the shell echoes the whole command -- kickoff text and
+// all -- before Claude has even booted. Every real capture starts with this, so
+// every scripted frame sequence must too. It carries the full kickoff but no
+// trust marker and no input-marker (❯) prefix, so the watcher must NOT treat it
+// as "ready" (the bug this guards against: matching the bare kickoff substring
+// fired on this echo and abandoned the watch before the trust prompt appeared).
+func launchEchoFrame() string {
+	return "user@host myrepo % if command -v claude-fable >/dev/null 2>&1; then " +
+		"claude-fable '" + defaultKickoff + "'; else claude '" + defaultKickoff + "'; fi\n"
+}
+
+// trustPromptFrame is a realistic capture of Claude Code's folder-trust screen.
+func trustPromptFrame() string {
+	return "Do you trust the files in this folder?\n\n  \xe2\x9d\xaf 1. Yes, I trust this folder\n    2. No, exit\n\n  Enter to confirm\n"
+}
+
+func TestOpenClaudeAutoAcceptsTrustPrompt(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0: the launch-line echo the shell prints instantly (realistic --
+	// carries the kickoff text but must NOT read as ready). Frame 1: the trust
+	// prompt. Frame 2: prompt dismissed (Claude running, no trust marker).
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		trustPromptFrame(),
+		"claude is running -- ? for shortcuts\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want it to log the trust acceptance", stderr)
+	}
+	// Exactly one Enter beyond the launch-line Enter (the single trust accept).
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
+	}
+	// The watcher had to poll PAST the echo frame to reach the trust prompt.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (must not exit on the launch-echo frame)", n)
+	}
+}
+
+func TestOpenClaudeReadyPaneExitsWithoutSending(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0 is the launch-line echo (must not read as ready); frame 1 shows
+	// Claude already running (chrome the shell never prints) -> fast exit.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"conversation view -- esc to interrupt\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false (already past trust)", obj["trust_prompt_accepted"])
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must NOT accept when there is no trust prompt", stderr)
+	}
+	// No Enter beyond the launch-line Enter.
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 1 {
+		t.Errorf("Enter sends to %s = %d, want 1 (launch only; watcher must send nothing)", target, n)
+	}
+	// The watcher must poll PAST the echo (>= 2 captures) but then exit on the
+	// ready frame rather than waiting out the timeout.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (must not exit on the launch-echo frame)", n)
+	}
+}
+
+func TestOpenClaudeTrustTimeoutSendsNothing(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0 is the launch-line echo; then unrecognizable content forever
+	// (no trust marker, no ready marker) -> the watcher must time out.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"..............\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (want exit 0 on timeout) (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false on timeout", obj["trust_prompt_accepted"])
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must never accept without the exact trust marker", stderr)
+	}
+	if !strings.Contains(stderr, "could not determine claude's folder-trust state") {
+		t.Errorf("stderr = %q, want a one-line 'could not determine' notice on timeout", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 1 {
+		t.Errorf("Enter sends to %s = %d, want 1 (launch only; no keys on timeout)", target, n)
+	}
+}
+
+func TestOpenClaudeTrustWatcherDisabled(t *testing.T) {
+	home, repo := fixtureRepo(t)
+	writeConfig(t, home, "trust_prompt_wait = 0\n")
+	ft := testutil.NewFakeTmux(t)
+	// Even if the trust prompt were showing (after the usual launch echo), a
+	// disabled watcher must never capture the pane at all.
+	ft.SetPaneFrames(t, launchEchoFrame(), trustPromptFrame())
+	t.Chdir(repo)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["claude_launched"] != true {
+		t.Errorf("claude_launched = %v, want true (launch still happens with the watcher disabled)", obj["claude_launched"])
+	}
+	if obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false when the watcher is disabled", obj["trust_prompt_accepted"])
+	}
+	// trust_prompt_wait = 0 means the watcher never captures the pane at all.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n != 0 {
+		t.Errorf("capture-pane count = %d, want 0 when trust_prompt_wait = 0", n)
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must not accept when disabled", stderr)
+	}
+}
+
+// TestOpenClaudeIgnoresLaunchLineEcho is the dedicated regression guard for the
+// live-observed bug: the shell echoes grove's launch line (kickoff text and
+// all) the instant grove types it, before Claude boots. The watcher must NOT
+// mistake that echo for a running Claude and bail -- it must keep polling until
+// the trust prompt appears, then accept it. Bite: restoring the old bare-kickoff
+// ready check makes this fail exactly as observed (early exit, no keys,
+// trust_prompt_accepted=false, prompt left on screen).
+func TestOpenClaudeIgnoresLaunchLineEcho(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0: ONLY the launch-line echo (full kickoff, no trust/ready markers).
+	// Frame 1: the trust prompt finally appears.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		trustPromptFrame(),
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true (the launch echo must not short-circuit the watch)", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
+	}
+	// It must have polled at least twice: the echo frame, then the trust frame.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (watcher must not exit on the launch echo)", n)
+	}
+}
+
+// TestOpenClaudeTrustWinsOverReadyMarker verifies trust is checked before
+// readiness: a single frame that contains BOTH the trust marker and a ready
+// chrome marker must be treated as a trust prompt and accepted.
+func TestOpenClaudeTrustWinsOverReadyMarker(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// After the launch echo, a frame carrying the trust marker AND ready chrome.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"Do you trust the files in this folder?\n  \xe2\x9d\xaf 1. Yes, I trust this folder\n  esc to interrupt\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true (trust must win over a co-present ready marker)", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + trust accept, not a ready-exit)", target, n)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --rm (slice B)
+// ---------------------------------------------------------------------------
+
+func TestWorktreeRemoveCleanFullTeardown(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Create a worktree with a live tmux session.
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "cleanup", "--tmux"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "repo-cleanup")
+	assertIsDir(t, wt)
+	session := "proj-repo-cleanup"
+	if !containsLine(ft.Sessions(t), session) {
+		t.Fatalf("session %q not live before --rm; sessions=%v", session, ft.Sessions(t))
+	}
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "cleanup", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm error = %v (stderr=%s)", err, stderr)
+	}
+
+	obj := decodeJSONObject(t, stdout)
+	wantKeys := []string{"path", "removed", "session_killed", "branch_deleted"}
+	if len(obj) != len(wantKeys) {
+		t.Fatalf("object = %v, want exactly the keys %v", obj, wantKeys)
+	}
+	if obj["path"] != wt {
+		t.Errorf("path = %v, want %q", obj["path"], wt)
+	}
+	if obj["removed"] != true {
+		t.Errorf("removed = %v, want true", obj["removed"])
+	}
+	if obj["session_killed"] != true {
+		t.Errorf("session_killed = %v, want true", obj["session_killed"])
+	}
+	if obj["branch_deleted"] != true {
+		t.Errorf("branch_deleted = %v, want true (branch is merged)", obj["branch_deleted"])
+	}
+
+	// The worktree dir is gone, the exact session was killed, the branch deleted.
+	assertMissing(t, wt)
+	if !containsLine(ft.Lines(t), "kill-session -t ="+session) {
+		t.Errorf("tmux invocations = %v, want an exact-match kill-session for %q", ft.Lines(t), session)
+	}
+	if containsLine(ft.Sessions(t), session) {
+		t.Errorf("session %q still live after --rm", session)
+	}
+	if ok, _ := branchExists(t, repo, "sifatul/cleanup"); ok {
+		t.Error("branch sifatul/cleanup should be deleted after --rm")
+	}
+}
+
+func TestWorktreeRemoveStdoutIsExactlyThePath(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "cleanup"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "repo-cleanup")
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "cleanup"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm error = %v", err)
+	}
+	if got := strings.TrimSpace(stdout); got != wt {
+		t.Errorf("stdout = %q, want exactly the removed path %q", stdout, wt)
+	}
+	if strings.Contains(stdout, "removed") || strings.Contains(stdout, "deleted") {
+		t.Errorf("stdout = %q, want no log text on stdout", stdout)
+	}
+	if !strings.Contains(stderr, "removed worktree at "+wt) {
+		t.Errorf("stderr = %q, want the removal logged on stderr", stderr)
+	}
+}
+
+func TestWorktreeRemoveDirtyRefusedWithoutForce(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "dirty"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "myrepo-dirty")
+	// Modify a TRACKED file so git's worktree remove refuses without --force.
+	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("locally changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := runCLI(t, []string{"worktree", "--rm", "dirty"})
+	if err == nil {
+		t.Fatal("grove worktree --rm error = nil, want a refusal for a dirty worktree without --force")
+	}
+	assertIsDir(t, wt) // still present after the refusal
+
+	// With --force the removal succeeds.
+	if _, _, err := runCLI(t, []string{"worktree", "--rm", "dirty", "--force"}); err != nil {
+		t.Fatalf("grove worktree --rm --force error = %v, want success", err)
+	}
+	assertMissing(t, wt)
+}
+
+func TestWorktreeRemoveUnmergedBranchKeptWithoutForce(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "feature"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "repo-feature")
+	// Make a commit on the worktree's branch so it is unmerged relative to main,
+	// while leaving the working tree clean (so worktree remove itself succeeds).
+	if err := os.WriteFile(filepath.Join(wt, "feature.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, wt, "add", "feature.txt")
+	testutil.RunGit(t, wt, "commit", "-q", "-m", "feature work")
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "feature", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm error = %v, want success even when the branch is kept (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["removed"] != true {
+		t.Errorf("removed = %v, want true", obj["removed"])
+	}
+	if obj["branch_deleted"] != false {
+		t.Errorf("branch_deleted = %v, want false (unmerged branch kept without --force)", obj["branch_deleted"])
+	}
+	assertMissing(t, wt)
+	if ok, _ := branchExists(t, repo, "sifatul/feature"); !ok {
+		t.Error("unmerged branch sifatul/feature should survive --rm without --force")
+	}
+	if !strings.Contains(stderr, "branch sifatul/feature kept") {
+		t.Errorf("stderr = %q, want it to say the branch was kept", stderr)
+	}
+}
+
+func TestWorktreeRemoveForceDeletesUnmergedBranch(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "feature"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "myrepo-feature")
+	if err := os.WriteFile(filepath.Join(wt, "feature.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, wt, "add", "feature.txt")
+	testutil.RunGit(t, wt, "commit", "-q", "-m", "feature work")
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "feature", "--force", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm --force error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["branch_deleted"] != true {
+		t.Errorf("branch_deleted = %v, want true (-D under --force deletes an unmerged branch)", obj["branch_deleted"])
+	}
+	if ok, _ := branchExists(t, repo, "sifatul/feature"); ok {
+		t.Error("branch sifatul/feature should be force-deleted with --rm --force")
+	}
+}
+
+func TestWorktreeRemoveUnregisteredDirErrors(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Never created -- so the resolved dir is not a registered worktree.
+	_, _, err := runCLI(t, []string{"worktree", "--rm", "never-made"})
+	if err == nil {
+		t.Fatal("grove worktree --rm error = nil, want an error for an unregistered worktree")
+	}
+	if !strings.Contains(err.Error(), "no grove-managed worktree") {
+		t.Errorf("error = %v, want it to say the dir is not a registered worktree", err)
+	}
+}
+
+func TestWorktreeRemoveTmuxAbsentStillRemoves(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	t.Chdir(repo)
+
+	// Create without tmux, then remove with tmux absent from PATH entirely.
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "cleanup"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "repo-cleanup")
+
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "cleanup", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm error = %v, want success when tmux is absent (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["removed"] != true {
+		t.Errorf("removed = %v, want true", obj["removed"])
+	}
+	if obj["session_killed"] != false {
+		t.Errorf("session_killed = %v, want false when tmux is absent", obj["session_killed"])
+	}
+	assertMissing(t, wt)
+}
+
+func TestWorktreeRemoveMutualExclusion(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--rm", "x", "--new", "y"}); err == nil {
+		t.Error("grove worktree --rm --new error = nil, want a mutual-exclusion error")
+	}
+	if _, _, err := runCLI(t, []string{"worktree", "--rm", "x", "--list"}); err == nil {
+		t.Error("grove worktree --rm --list error = nil, want a mutual-exclusion error")
+	}
+}
+
+// TestWorktreeRemoveDeletesActualNotConventionBranch guards LOW-2: --rm must
+// delete the branch the worktree is ACTUALLY on (from git's record), not the
+// convention name branch_prefix+title, in case the user re-branched it.
+func TestWorktreeRemoveDeletesActualNotConventionBranch(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "feature"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "repo-feature")
+	// Rename the worktree's branch away from the convention name, and add a
+	// commit so it is unmerged (exercising -D under --force on the ACTUAL branch).
+	testutil.RunGit(t, wt, "branch", "-m", "sifatul/renamed")
+	if err := os.WriteFile(filepath.Join(wt, "f.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, wt, "add", "f.txt")
+	testutil.RunGit(t, wt, "commit", "-q", "-m", "work")
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "feature", "--force", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm --force error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["branch_deleted"] != true {
+		t.Errorf("branch_deleted = %v, want true (the ACTUAL branch sifatul/renamed is deleted)", obj["branch_deleted"])
+	}
+	if ok, _ := branchExists(t, repo, "sifatul/renamed"); ok {
+		t.Error("sifatul/renamed (the actual branch) should have been deleted")
+	}
+	// The convention branch never existed after the rename; nothing spurious.
+	if ok, _ := branchExists(t, repo, "sifatul/feature"); ok {
+		t.Error("sifatul/feature should not exist (it was renamed away)")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// tmux exact-match target regressions (High-severity: prefix collisions)
+// ---------------------------------------------------------------------------
+
+// TestRemoveDoesNotKillPrefixCollidingSession is scenario (a): removing "fix"
+// (which has no session) while "fix-auth" has a live session must leave that
+// unrelated session untouched.
+func TestRemoveDoesNotKillPrefixCollidingSession(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth", "--tmux"}); err != nil {
+		t.Fatalf("create fix-auth error = %v", err)
+	}
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix"}); err != nil { // no --tmux: no session for fix
+		t.Fatalf("create fix error = %v", err)
+	}
+	if !containsLine(ft.Sessions(t), "proj-repo-fix-auth") {
+		t.Fatalf("precondition: proj-repo-fix-auth should be live; sessions=%v", ft.Sessions(t))
+	}
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--rm", "fix", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --rm fix error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["session_killed"] != false {
+		t.Errorf("session_killed = %v, want false (fix has no session; the prefix-colliding fix-auth must not be killed)", obj["session_killed"])
+	}
+	// The unrelated session SURVIVES, and no kill-session was ever issued.
+	if !containsLine(ft.Sessions(t), "proj-repo-fix-auth") {
+		t.Error("proj-repo-fix-auth was killed by --rm fix: exact-match kill must not touch a prefix-colliding session")
+	}
+	if n := countWithPrefix(ft.Lines(t), "kill-session"); n != 0 {
+		t.Errorf("kill-session invocations = %d, want 0 (no exact session named proj-repo-fix)", n)
+	}
+	if !strings.Contains(stderr, "no tmux session proj-repo-fix to kill") {
+		t.Errorf("stderr = %q, want an honest 'no session to kill' notice", stderr)
+	}
+}
+
+// TestOpenClaudeCreatesOwnSessionDespitePrefixCollision is scenario (b):
+// --new fix --open-claude with fix-auth live must create fix's OWN session and
+// never type the kickoff into fix-auth's window.
+func TestOpenClaudeCreatesOwnSessionDespitePrefixCollision(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth", "--tmux"}); err != nil {
+		t.Fatalf("create fix-auth error = %v", err)
+	}
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "fix", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new fix --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["session"] != "proj-repo-fix" {
+		t.Errorf("session = %v, want proj-repo-fix", obj["session"])
+	}
+	if obj["session_created"] != true {
+		t.Errorf("session_created = %v, want true (fix must get its OWN session, not reuse fix-auth via prefix match)", obj["session_created"])
+	}
+	if obj["claude_launched"] != true {
+		t.Errorf("claude_launched = %v, want true", obj["claude_launched"])
+	}
+	if !containsLine(ft.Sessions(t), "proj-repo-fix") {
+		t.Errorf("proj-repo-fix should be live; sessions=%v", ft.Sessions(t))
+	}
+	// No tmux command may ever target the unrelated fix-auth session.
+	for _, line := range ft.Lines(t) {
+		if strings.HasPrefix(line, "send-keys") && strings.Contains(line, "proj-repo-fix-auth") {
+			t.Errorf("kickoff typed into the wrong session: %q", line)
+		}
+	}
+}
+
+// TestListStatusIsPerExactSession is scenario (c): a title whose exact session
+// is absent shows "-" even when a prefix-colliding session is live.
+func TestListStatusIsPerExactSession(t *testing.T) {
+	_, repo := cleanFixtureRepo(t)
+	testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix-auth", "--tmux"}); err != nil {
+		t.Fatalf("create fix-auth error = %v", err)
+	}
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "fix"}); err != nil { // no session
+		t.Fatalf("create fix error = %v", err)
+	}
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	rows := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimRight(stdout, "\n"), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) == 5 {
+			rows[f[0]] = f
+		}
+	}
+	if got, ok := rows["fix"]; !ok || got[3] != "-" || got[4] != "-" {
+		t.Errorf("fix row = %v, want session/claude columns both %q (no exact proj-repo-fix session)", rows["fix"], "-")
+	}
+	if got, ok := rows["fix-auth"]; !ok || got[3] != "proj-repo-fix-auth" || got[4] != "idle" {
+		t.Errorf("fix-auth row = %v, want session proj-repo-fix-auth and idle", rows["fix-auth"])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --list: session/claude columns (slice C)
+// ---------------------------------------------------------------------------
+
+func TestWorktreeListLiveSessionIdle(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	testutil.NewFakeTmux(t) // default pane command "zsh" -> idle
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "agent", "--tmux"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "myrepo-agent")
+	want := "agent\tsifatul/agent\t" + wt + "\tproj-myrepo-agent\tidle"
+	if got := strings.TrimSpace(stdout); got != want {
+		t.Errorf("list row = %q, want %q", got, want)
+	}
+
+	// JSON view of the same state.
+	stdoutJSON, _, err := runCLI(t, []string{"worktree", "--list", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --list --json error = %v", err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(stdoutJSON), &entries); err != nil {
+		t.Fatalf("stdout = %q not valid JSON: %v", stdoutJSON, err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %v, want 1", entries)
+	}
+	e := entries[0]
+	if e["session"] != "proj-myrepo-agent" {
+		t.Errorf("session = %v, want proj-myrepo-agent", e["session"])
+	}
+	if e["session_active"] != true {
+		t.Errorf("session_active = %v, want true", e["session_active"])
+	}
+	if e["claude_running"] != false {
+		t.Errorf("claude_running = %v, want false for an idle pane", e["claude_running"])
+	}
+}
+
+func TestWorktreeListLiveSessionBusy(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "agent", "--tmux"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+	// The claude window's pane is running a non-shell command.
+	ft.SetPaneCommand(t, "node")
+
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "myrepo-agent")
+	want := "agent\tsifatul/agent\t" + wt + "\tproj-myrepo-agent\tbusy"
+	if got := strings.TrimSpace(stdout); got != want {
+		t.Errorf("list row = %q, want %q (busy)", got, want)
+	}
+
+	stdoutJSON, _, err := runCLI(t, []string{"worktree", "--list", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --list --json error = %v", err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(stdoutJSON), &entries); err != nil {
+		t.Fatalf("not valid JSON: %v", err)
+	}
+	if entries[0]["claude_running"] != true {
+		t.Errorf("claude_running = %v, want true for a busy pane", entries[0]["claude_running"])
+	}
+}
+
+func TestWorktreeListTmuxAbsent(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	t.Chdir(repo)
+
+	if _, _, err := runCLI(t, []string{"worktree", "--new", "agent"}); err != nil {
+		t.Fatalf("create error = %v", err)
+	}
+
+	// tmux entirely absent: columns are "-"/null and the command still works.
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	stdout, _, err := runCLI(t, []string{"worktree", "--list"})
+	if err != nil {
+		t.Fatalf("grove worktree --list error = %v", err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "myrepo-agent")
+	want := "agent\tsifatul/agent\t" + wt + "\t-\t-"
+	if got := strings.TrimSpace(stdout); got != want {
+		t.Errorf("list row = %q, want %q", got, want)
+	}
+
+	stdoutJSON, _, err := runCLI(t, []string{"worktree", "--list", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --list --json error = %v", err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(stdoutJSON), &entries); err != nil {
+		t.Fatalf("not valid JSON: %v", err)
+	}
+	e := entries[0]
+	if e["session"] != nil {
+		t.Errorf("session = %v, want null when tmux is absent", e["session"])
+	}
+	if e["session_active"] != false {
+		t.Errorf("session_active = %v, want false when tmux is absent", e["session_active"])
+	}
+	if e["claude_running"] != false {
+		t.Errorf("claude_running = %v, want false when tmux is absent", e["claude_running"])
 	}
 }
 

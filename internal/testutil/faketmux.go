@@ -11,8 +11,29 @@ import (
 // fakeTmuxScript is a POSIX shell stand-in for the real tmux binary. It
 // records every invocation's argv to $TMUX_FAKE_LOG (one call per line,
 // space-joined) and tracks "live" session names in $TMUX_FAKE_STATE so
-// has-session/new-session behave consistently across multiple invocations
-// within a test, without needing a real tmux server.
+// has-session/new-session/kill-session behave consistently across multiple
+// invocations within a test, without needing a real tmux server. Windows
+// created via new-session/new-window are recorded (session<TAB>window) in
+// $TMUX_FAKE_WINDOWS so list-windows can report them.
+//
+// display-message (used for the #{pane_current_command} double-launch guard)
+// echoes $TMUX_FAKE_PANE_CMD, defaulting to "zsh" (an idle shell) so a fresh
+// session is launch-ready; a test sets it to a non-shell command (e.g. "node")
+// to simulate a busy pane.
+//
+// capture-pane (used by the folder-trust watcher) returns scripted pane frames
+// from $TMUX_FAKE_PANE_DIR (files named 0, 1, 2, ...), advancing a counter in
+// $TMUX_FAKE_PANE_IDX on each call and sticking on the last frame. When no
+// frames are scripted it returns running-UI chrome so the watcher treats the
+// pane as already-past-trust and exits immediately (keeping unrelated
+// --open-claude tests fast).
+//
+// Target (-t) resolution faithfully models real tmux: a bare name matches a
+// live session EXACTLY first, then by PREFIX (so "proj-repo-fix" would resolve
+// to a live "proj-repo-fix-auth"); a "="-prefixed name matches EXACTLY only.
+// grove must therefore pass "=name" for every session-bearing target, and this
+// stub is what proves it -- flipping grove back to bare names makes the
+// prefix-collision regression tests fail.
 //
 // $TMUX_FAKE_EXIT_CODE, when set to a nonzero value, forces every call to
 // fail with that exit code instead of running its normal simulated logic,
@@ -26,20 +47,103 @@ if [ -n "$TMUX_FAKE_EXIT_CODE" ] && [ "$TMUX_FAKE_EXIT_CODE" != "0" ]; then
   exit "$TMUX_FAKE_EXIT_CODE"
 fi
 
+tab=$(printf '\t')
+
+# resolve_session <target-token>: print the matched live session name and
+# return 0, or return 1 if none matches. Any ":window" suffix must be stripped
+# by the caller. Models tmux's exact-then-prefix rule; "=" forces exact-only.
+resolve_session() {
+  _tok="$1"
+  case "$_tok" in
+    =*) _exact=1; _name="${_tok#=}" ;;
+    *)  _exact=0; _name="$_tok" ;;
+  esac
+  if [ -f "$TMUX_FAKE_STATE" ] && grep -qxF "$_name" "$TMUX_FAKE_STATE" 2>/dev/null; then
+    printf '%s\n' "$_name"; return 0
+  fi
+  [ "$_exact" = "1" ] && return 1
+  if [ -f "$TMUX_FAKE_STATE" ]; then
+    while IFS= read -r _s; do
+      [ -z "$_s" ] && continue
+      case "$_s" in
+        "$_name"*) printf '%s\n' "$_s"; return 0 ;;
+      esac
+    done < "$TMUX_FAKE_STATE"
+  fi
+  return 1
+}
+
 case "$1" in
   has-session)
-    # tmux has-session -t NAME
-    name="$3"
-    if [ -f "$TMUX_FAKE_STATE" ] && grep -qxF "$name" "$TMUX_FAKE_STATE" 2>/dev/null; then
-      exit 0
-    fi
+    # tmux has-session -t TARGET
+    resolve_session "${3%%:*}" >/dev/null && exit 0
     exit 1
     ;;
   new-session)
-    # tmux new-session -d -s NAME -n WIN -c CWD
+    # tmux new-session -d -s NAME -n WIN -c CWD  (NAME is exact, never "="-prefixed)
     name="$4"
+    win="$6"
     if [ -n "$TMUX_FAKE_STATE" ]; then
       printf '%s\n' "$name" >> "$TMUX_FAKE_STATE"
+    fi
+    if [ -n "$TMUX_FAKE_WINDOWS" ] && [ -n "$win" ]; then
+      printf '%s%s%s\n' "$name" "$tab" "$win" >> "$TMUX_FAKE_WINDOWS"
+    fi
+    exit 0
+    ;;
+  new-window)
+    # tmux new-window -t TARGET -n WIN -c CWD
+    name=$(resolve_session "${3%%:*}") || name="${3#=}"
+    win="$5"
+    if [ -n "$TMUX_FAKE_WINDOWS" ] && [ -n "$win" ]; then
+      printf '%s%s%s\n' "$name" "$tab" "$win" >> "$TMUX_FAKE_WINDOWS"
+    fi
+    exit 0
+    ;;
+  list-windows)
+    # tmux list-windows -t TARGET -F #{window_name}
+    name=$(resolve_session "${3%%:*}") || exit 0
+    if [ -n "$TMUX_FAKE_WINDOWS" ] && [ -f "$TMUX_FAKE_WINDOWS" ]; then
+      while IFS="$tab" read -r s w; do
+        if [ "$s" = "$name" ]; then
+          printf '%s\n' "$w"
+        fi
+      done < "$TMUX_FAKE_WINDOWS"
+    fi
+    exit 0
+    ;;
+  display-message)
+    # tmux display-message -p -t TARGET #{pane_current_command}
+    if [ -n "$TMUX_FAKE_PANE_CMD" ]; then
+      printf '%s\n' "$TMUX_FAKE_PANE_CMD"
+    else
+      printf '%s\n' "zsh"
+    fi
+    exit 0
+    ;;
+  capture-pane)
+    # tmux capture-pane -p -t TARGET
+    if [ -n "$TMUX_FAKE_PANE_DIR" ] && [ -n "$(ls -A "$TMUX_FAKE_PANE_DIR" 2>/dev/null)" ]; then
+      idx=$(cat "$TMUX_FAKE_PANE_IDX" 2>/dev/null)
+      [ -z "$idx" ] && idx=0
+      if [ -f "$TMUX_FAKE_PANE_DIR/$idx" ]; then
+        cat "$TMUX_FAKE_PANE_DIR/$idx"
+        echo $((idx + 1)) > "$TMUX_FAKE_PANE_IDX"
+      else
+        last=$(ls "$TMUX_FAKE_PANE_DIR" | sort -n | tail -1)
+        cat "$TMUX_FAKE_PANE_DIR/$last"
+      fi
+    else
+      printf '%s\n' "claude running -- ? for shortcuts"
+    fi
+    exit 0
+    ;;
+  kill-session)
+    # tmux kill-session -t TARGET
+    name=$(resolve_session "${3%%:*}") || exit 1
+    if [ -n "$TMUX_FAKE_STATE" ] && [ -f "$TMUX_FAKE_STATE" ]; then
+      grep -vxF "$name" "$TMUX_FAKE_STATE" > "$TMUX_FAKE_STATE.tmp" 2>/dev/null
+      mv "$TMUX_FAKE_STATE.tmp" "$TMUX_FAKE_STATE"
     fi
     exit 0
     ;;
@@ -52,9 +156,12 @@ esac
 // FakeTmux is a handle onto a fake tmux binary installed on PATH for the
 // duration of the current test.
 type FakeTmux struct {
-	Dir       string // directory containing the fake "tmux" executable
-	LogPath   string // records one line per invocation (space-joined argv)
-	StatePath string // newline-separated list of "live" session names
+	Dir         string // directory containing the fake "tmux" executable
+	LogPath     string // records one line per invocation (space-joined argv)
+	StatePath   string // newline-separated list of "live" session names
+	WindowsPath string // records "session<TAB>window" for each created window
+	PaneDir     string // scripted capture-pane frames (files named 0, 1, 2, ...)
+	PaneIdxPath string // current capture-pane frame index
 }
 
 // NewFakeTmux writes a fake tmux binary into a fresh directory and prepends
@@ -67,9 +174,12 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 
 	dir := t.TempDir()
 	f := &FakeTmux{
-		Dir:       dir,
-		LogPath:   filepath.Join(dir, "tmux.log"),
-		StatePath: filepath.Join(dir, "tmux.sessions"),
+		Dir:         dir,
+		LogPath:     filepath.Join(dir, "tmux.log"),
+		StatePath:   filepath.Join(dir, "tmux.sessions"),
+		WindowsPath: filepath.Join(dir, "tmux.windows"),
+		PaneDir:     filepath.Join(dir, "panes"),
+		PaneIdxPath: filepath.Join(dir, "pane.idx"),
 	}
 	if err := os.WriteFile(f.LogPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed log: %v", err)
@@ -77,15 +187,60 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	if err := os.WriteFile(f.StatePath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed state: %v", err)
 	}
+	if err := os.WriteFile(f.WindowsPath, nil, 0o644); err != nil {
+		t.Fatalf("faketmux: seed windows: %v", err)
+	}
+	if err := os.MkdirAll(f.PaneDir, 0o755); err != nil {
+		t.Fatalf("faketmux: seed pane dir: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fakeTmuxScript), 0o755); err != nil {
 		t.Fatalf("faketmux: write stub: %v", err)
 	}
 
 	t.Setenv("TMUX_FAKE_LOG", f.LogPath)
 	t.Setenv("TMUX_FAKE_STATE", f.StatePath)
+	t.Setenv("TMUX_FAKE_WINDOWS", f.WindowsPath)
+	t.Setenv("TMUX_FAKE_PANE_CMD", "")
+	t.Setenv("TMUX_FAKE_PANE_DIR", f.PaneDir)
+	t.Setenv("TMUX_FAKE_PANE_IDX", f.PaneIdxPath)
 	t.Setenv("TMUX_FAKE_EXIT_CODE", "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return f
+}
+
+// SetPaneFrames scripts the sequence of pane snapshots capture-pane returns:
+// the first call yields frames[0], the next frames[1], and so on, sticking on
+// the last frame once exhausted. With no frames set (the default), capture-pane
+// returns running-UI chrome so the trust watcher exits immediately.
+func (f *FakeTmux) SetPaneFrames(t *testing.T, frames ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(f.PaneDir)
+	if err != nil {
+		t.Fatalf("faketmux: read pane dir: %v", err)
+	}
+	for _, e := range entries {
+		if err := os.Remove(filepath.Join(f.PaneDir, e.Name())); err != nil {
+			t.Fatalf("faketmux: clear pane frame: %v", err)
+		}
+	}
+	for i, fr := range frames {
+		if err := os.WriteFile(filepath.Join(f.PaneDir, strconv.Itoa(i)), []byte(fr), 0o644); err != nil {
+			t.Fatalf("faketmux: write pane frame %d: %v", i, err)
+		}
+	}
+	if err := os.WriteFile(f.PaneIdxPath, []byte("0"), 0o644); err != nil {
+		t.Fatalf("faketmux: reset pane idx: %v", err)
+	}
+}
+
+// SetPaneCommand makes the stub's display-message report cmd as the claude
+// window's #{pane_current_command}. A shell name (e.g. "zsh") reads as an idle,
+// launch-ready pane; any other value (e.g. "node") reads as a busy pane, so the
+// double-launch guard skips relaunching. The zero value ("") restores the
+// default idle "zsh".
+func (f *FakeTmux) SetPaneCommand(t *testing.T, cmd string) {
+	t.Helper()
+	t.Setenv("TMUX_FAKE_PANE_CMD", cmd)
 }
 
 // Fail makes every subsequent stub invocation exit with code instead of
