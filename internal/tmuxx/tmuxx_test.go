@@ -77,9 +77,9 @@ func TestCreateSessionFourWindows(t *testing.T) {
 
 	want := []string{
 		"new-session -d -s proj-repo-title -n edit -c " + cwd,
-		"new-window -t proj-repo-title -n shell -c " + cwd,
-		"new-window -t proj-repo-title -n server -c " + cwd,
-		"new-window -t proj-repo-title -n claude -c " + cwd,
+		"new-window -t =proj-repo-title -n shell -c " + cwd,
+		"new-window -t =proj-repo-title -n server -c " + cwd,
+		"new-window -t =proj-repo-title -n claude -c " + cwd,
 	}
 	assertLines(t, ft.Lines(t), want)
 }
@@ -97,6 +97,158 @@ func TestCreateSessionPropagatesError(t *testing.T) {
 	if lines := ft.Lines(t); len(lines) != 1 {
 		t.Errorf("stub invocations = %v, want exactly 1 (new-session only)", lines)
 	}
+}
+
+func TestShellSingleQuote(t *testing.T) {
+	cases := map[string]string{
+		"":                        "''",
+		"hello":                   "'hello'",
+		"/goal do the thing":      "'/goal do the thing'",
+		"it's done":               `'it'\''s done'`,
+		"'":                       `''\'''`,
+		"a'b'c":                   `'a'\''b'\''c'`,
+		"$(rm -rf /) `whoami`":    "'$(rm -rf /) `whoami`'",
+		"semicolons; and | pipes": "'semicolons; and | pipes'",
+	}
+	for in, want := range cases {
+		if got := ShellSingleQuote(in); got != want {
+			t.Errorf("ShellSingleQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIsShell(t *testing.T) {
+	shells := []string{"zsh", "bash", "sh", "fish", "dash", "ksh", "-zsh", "-bash", "-sh"}
+	for _, s := range shells {
+		if !IsShell(s) {
+			t.Errorf("IsShell(%q) = false, want true", s)
+		}
+	}
+	nonShells := []string{"node", "claude", "claude-fable", "vim", "python", "", "zshrc", "-node"}
+	for _, s := range nonShells {
+		if IsShell(s) {
+			t.Errorf("IsShell(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestListWindows(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	cwd := t.TempDir()
+	windows := []string{"edit", "shell", "server", "claude"}
+	if err := CreateSession("proj-repo-title", cwd, windows); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+
+	got, err := ListWindows("proj-repo-title")
+	if err != nil {
+		t.Fatalf("ListWindows() error = %v", err)
+	}
+	assertLines(t, got, windows)
+	_ = ft
+
+	// An unrelated session has no recorded windows.
+	empty, err := ListWindows("proj-repo-other")
+	if err != nil {
+		t.Fatalf("ListWindows(other) error = %v", err)
+	}
+	if len(empty) != 0 {
+		t.Errorf("ListWindows(other) = %v, want empty", empty)
+	}
+}
+
+func TestPaneCurrentCommandDefaultIsShell(t *testing.T) {
+	testutil.NewFakeTmux(t)
+	got, err := PaneCurrentCommand("proj-x:claude")
+	if err != nil {
+		t.Fatalf("PaneCurrentCommand() error = %v", err)
+	}
+	if got != "zsh" {
+		t.Errorf("PaneCurrentCommand() = %q, want default zsh", got)
+	}
+	if !IsShell(got) {
+		t.Errorf("default pane command %q should read as a shell", got)
+	}
+}
+
+func TestPaneCurrentCommandBusy(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	ft.SetPaneCommand(t, "node")
+	got, err := PaneCurrentCommand("proj-x:claude")
+	if err != nil {
+		t.Fatalf("PaneCurrentCommand() error = %v", err)
+	}
+	if got != "node" {
+		t.Errorf("PaneCurrentCommand() = %q, want node", got)
+	}
+	if IsShell(got) {
+		t.Errorf("busy pane command %q must not read as a shell", got)
+	}
+}
+
+func TestSendKeysLiteralAndEnter(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	line := "if command -v claude-fable >/dev/null 2>&1; then claude-fable 'hi'; else claude 'hi'; fi"
+	if err := SendKeysLiteral("proj-x:claude", line); err != nil {
+		t.Fatalf("SendKeysLiteral() error = %v", err)
+	}
+	if err := SendEnter("proj-x:claude"); err != nil {
+		t.Fatalf("SendEnter() error = %v", err)
+	}
+	want := []string{
+		"send-keys -t =proj-x:claude -l " + line,
+		"send-keys -t =proj-x:claude Enter",
+	}
+	assertLines(t, ft.Lines(t), want)
+}
+
+// TestSessionExistsIsExactNotPrefix guards the High-severity fix: tmux -t
+// resolves exact-then-PREFIX, so without the "=" prefix has-session for a
+// prefix of a live session wrongly succeeds. With only proj-repo-fix-auth live,
+// SessionExists("proj-repo-fix") must be false.
+func TestSessionExistsIsExactNotPrefix(t *testing.T) {
+	testutil.NewFakeTmux(t)
+	if err := CreateSession("proj-repo-fix-auth", t.TempDir(), nil); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if !SessionExists("proj-repo-fix-auth") {
+		t.Error("SessionExists(exact) = false, want true")
+	}
+	if SessionExists("proj-repo-fix") {
+		t.Error("SessionExists(proj-repo-fix) = true, want false: only proj-repo-fix-auth is live, and lookups must be exact-match")
+	}
+}
+
+// TestKillSessionIsExactNotPrefix guards that killing a name that is only a
+// PREFIX of a live session does not destroy that longer session.
+func TestKillSessionIsExactNotPrefix(t *testing.T) {
+	testutil.NewFakeTmux(t)
+	if err := CreateSession("proj-repo-fix-auth", t.TempDir(), nil); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	// grove only calls KillSession after an exact SessionExists, but assert the
+	// primitive directly: killing the prefix must not touch proj-repo-fix-auth.
+	_ = KillSession("proj-repo-fix")
+	if !SessionExists("proj-repo-fix-auth") {
+		t.Error("proj-repo-fix-auth was killed by KillSession(proj-repo-fix); exact-match kill must not touch a prefix-colliding session")
+	}
+}
+
+func TestKillSession(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	if err := CreateSession("proj-kill-me", t.TempDir(), nil); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if !SessionExists("proj-kill-me") {
+		t.Fatal("session should exist before kill")
+	}
+	if err := KillSession("proj-kill-me"); err != nil {
+		t.Fatalf("KillSession() error = %v", err)
+	}
+	if SessionExists("proj-kill-me") {
+		t.Error("session still exists after KillSession")
+	}
+	_ = ft
 }
 
 func assertLines(t *testing.T, got, want []string) {

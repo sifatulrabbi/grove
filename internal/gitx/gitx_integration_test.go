@@ -320,6 +320,141 @@ func TestIsRegisteredWorktreeNonExistentPath(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// RemoveWorktree / DeleteBranch
+// ---------------------------------------------------------------------------
+
+func TestRemoveWorktreeClean(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	repo := filepath.Join(dir, "repo")
+	testutil.InitGitRepo(t, repo)
+	wt := filepath.Join(repo, ".worktrees", "feature")
+	if err := AddWorktree(repo, wt, "feature", true); err != nil {
+		t.Fatalf("AddWorktree() error = %v", err)
+	}
+
+	if err := RemoveWorktree(repo, wt, false); err != nil {
+		t.Fatalf("RemoveWorktree() error = %v", err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("worktree dir still present after RemoveWorktree: err=%v", err)
+	}
+	if ok, err := IsRegisteredWorktree(repo, wt); err != nil || ok {
+		t.Errorf("IsRegisteredWorktree after remove = %v, %v, want false, nil", ok, err)
+	}
+}
+
+func TestRemoveWorktreeDirtyRefusedWithoutForce(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	repo := filepath.Join(dir, "repo")
+	testutil.InitGitRepo(t, repo)
+	wt := filepath.Join(repo, ".worktrees", "feature")
+	if err := AddWorktree(repo, wt, "feature", true); err != nil {
+		t.Fatalf("AddWorktree() error = %v", err)
+	}
+	// Make the worktree dirty (modify a tracked file).
+	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveWorktree(repo, wt, false); err == nil {
+		t.Fatal("RemoveWorktree() error = nil, want git to refuse a dirty worktree without force")
+	}
+	// The dir must still be present (git refused).
+	if _, err := os.Stat(wt); err != nil {
+		t.Errorf("worktree dir should remain after a refused remove: %v", err)
+	}
+
+	// With force the same removal succeeds.
+	if err := RemoveWorktree(repo, wt, true); err != nil {
+		t.Fatalf("RemoveWorktree(force) error = %v", err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("worktree dir still present after forced remove: err=%v", err)
+	}
+}
+
+func TestDeleteBranchMergedAndUnmerged(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	repo := filepath.Join(dir, "repo")
+	testutil.InitGitRepo(t, repo)
+
+	// A branch pointing at HEAD is "merged" into main, so -d deletes it.
+	testutil.RunGit(t, repo, "branch", "merged-branch")
+	if err := DeleteBranch(repo, "merged-branch", false); err != nil {
+		t.Fatalf("DeleteBranch(merged, -d) error = %v, want it to delete a merged branch", err)
+	}
+	if ok, _ := BranchExists(repo, "merged-branch"); ok {
+		t.Error("merged-branch still exists after DeleteBranch")
+	}
+
+	// A branch with a commit not on main is unmerged, so -d must refuse.
+	testutil.RunGit(t, repo, "checkout", "-b", "unmerged-branch")
+	if err := os.WriteFile(filepath.Join(repo, "extra.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, repo, "add", "extra.txt")
+	testutil.RunGit(t, repo, "commit", "-q", "-m", "extra")
+	testutil.RunGit(t, repo, "checkout", "main")
+
+	if err := DeleteBranch(repo, "unmerged-branch", false); err == nil {
+		t.Fatal("DeleteBranch(unmerged, -d) error = nil, want git to refuse an unmerged branch")
+	}
+	if ok, _ := BranchExists(repo, "unmerged-branch"); !ok {
+		t.Error("unmerged-branch should survive a refused -d delete")
+	}
+
+	// -D force-deletes it regardless of merge state.
+	if err := DeleteBranch(repo, "unmerged-branch", true); err != nil {
+		t.Fatalf("DeleteBranch(unmerged, -D) error = %v", err)
+	}
+	if ok, _ := BranchExists(repo, "unmerged-branch"); ok {
+		t.Error("unmerged-branch still exists after forced -D delete")
+	}
+}
+
+func TestWorktreeBranchReturnsActualBranch(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	repo := filepath.Join(dir, "repo")
+	testutil.InitGitRepo(t, repo)
+	wt := filepath.Join(repo, ".worktrees", "feature")
+	if err := AddWorktree(repo, wt, "sifatul/feature", true); err != nil {
+		t.Fatalf("AddWorktree() error = %v", err)
+	}
+
+	got, err := WorktreeBranch(repo, wt)
+	if err != nil {
+		t.Fatalf("WorktreeBranch() error = %v", err)
+	}
+	if got != "sifatul/feature" {
+		t.Errorf("WorktreeBranch() = %q, want sifatul/feature", got)
+	}
+
+	// After a rename the reported branch follows the actual HEAD, not the old
+	// name -- this is what lets --rm delete the real branch.
+	testutil.RunGit(t, wt, "branch", "-m", "sifatul/renamed")
+	got, err = WorktreeBranch(repo, wt)
+	if err != nil {
+		t.Fatalf("WorktreeBranch() after rename error = %v", err)
+	}
+	if got != "sifatul/renamed" {
+		t.Errorf("WorktreeBranch() after rename = %q, want sifatul/renamed", got)
+	}
+
+	// An unregistered path yields "" (no error).
+	got, err = WorktreeBranch(repo, filepath.Join(dir, "nope"))
+	if err != nil {
+		t.Fatalf("WorktreeBranch(unregistered) error = %v", err)
+	}
+	if got != "" {
+		t.Errorf("WorktreeBranch(unregistered) = %q, want empty", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // GitCommonDir / EnsureExcluded
 // ---------------------------------------------------------------------------
 

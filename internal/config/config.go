@@ -7,10 +7,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 )
+
+// claudeCmdRe restricts claude_command / claude_fallback to a single safe
+// shell token. Those values are interpolated UNQUOTED into the launch line
+// (so a shell alias still resolves), so a value like "claude; rm -rf ~" would
+// otherwise execute. Only letters, digits, and . _ / - are allowed.
+var claudeCmdRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 // Config holds all grove settings. Every field has a built-in default so the
 // tool works with zero configuration. All keys in the TOML file are optional;
@@ -24,6 +31,18 @@ type Config struct {
 	CreateDirs     []string `toml:"create_dirs"`
 	SessionPrefix  string   `toml:"session_prefix"`
 	TmuxWindows    []string `toml:"tmux_windows"`
+
+	// ClaudeCommand is the Claude CLI grove tries first when launching an agent
+	// with --open-claude. It is resolved inside the tmux window's interactive
+	// shell (not via exec.LookPath), so it may be a shell alias.
+	ClaudeCommand string `toml:"claude_command"`
+	// ClaudeFallback is used when ClaudeCommand is not resolvable in that shell.
+	ClaudeFallback string `toml:"claude_fallback"`
+	// ClaudeWindow is the tmux window the Claude CLI is launched in.
+	ClaudeWindow string `toml:"claude_window"`
+	// KickoffMessage is the first message sent to the Claude CLI. The
+	// placeholders {title}, {branch}, and {path} are substituted at launch.
+	KickoffMessage string `toml:"kickoff_message"`
 }
 
 // Defaults returns the built-in configuration used when no config file exists
@@ -38,6 +57,10 @@ func Defaults() Config {
 		CreateDirs:     []string{".planning", ".tmp"},
 		SessionPrefix:  "proj-",
 		TmuxWindows:    []string{"edit", "shell", "server", "claude"},
+		ClaudeCommand:  "claude-fable",
+		ClaudeFallback: "claude",
+		ClaudeWindow:   "claude",
+		KickoffMessage: "/goal achieve the goal(s) in @.planning/HANDOFF.md",
 	}
 }
 
@@ -81,7 +104,32 @@ func LoadFrom(path string) (Config, error) {
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return expand(cfg), fmt.Errorf("invalid config %s: %v", path, err)
 	}
-	return expand(cfg), nil
+	cfg = expand(cfg)
+	if err := normalizeClaude(&cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// normalizeClaude fills empty claude_command / claude_fallback with their
+// built-in defaults (so an explicit "" in the file does not produce a
+// degenerate launch line) and rejects any value that is not a single safe
+// shell token, since both are interpolated unquoted into the launch line.
+func normalizeClaude(cfg *Config) error {
+	d := Defaults()
+	if strings.TrimSpace(cfg.ClaudeCommand) == "" {
+		cfg.ClaudeCommand = d.ClaudeCommand
+	}
+	if strings.TrimSpace(cfg.ClaudeFallback) == "" {
+		cfg.ClaudeFallback = d.ClaudeFallback
+	}
+	if !claudeCmdRe.MatchString(cfg.ClaudeCommand) {
+		return fmt.Errorf("invalid claude_command %q: use only letters, digits, and the characters . _ / -", cfg.ClaudeCommand)
+	}
+	if !claudeCmdRe.MatchString(cfg.ClaudeFallback) {
+		return fmt.Errorf("invalid claude_fallback %q: use only letters, digits, and the characters . _ / -", cfg.ClaudeFallback)
+	}
+	return nil
 }
 
 // expand applies tilde expansion to path-valued fields.

@@ -282,6 +282,71 @@ func AddWorktree(root, dir, branch string, createBranch bool) error {
 	return err
 }
 
+// WorktreeBranch returns the branch (without the refs/heads/ prefix) actually
+// checked out in the worktree registered at dir, parsed from
+// `git worktree list --porcelain`. It returns "" (with no error) when dir is
+// not a registered worktree or is in a detached-HEAD state (no branch line),
+// so callers can fall back to a convention-derived name. This is what lets
+// `--rm` delete the worktree's REAL branch even when the user re-branched it,
+// rather than blindly deleting branch_prefix+title.
+func WorktreeBranch(root, dir string) (string, error) {
+	out, err := run(root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	target := canonical(dir)
+	var path, branch, result string
+	flush := func() {
+		if path != "" && branch != "" && canonical(path) == target {
+			result = branch
+		}
+		path, branch = "", ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		case strings.HasPrefix(line, "branch "):
+			b := strings.TrimSpace(strings.TrimPrefix(line, "branch "))
+			branch = strings.TrimPrefix(b, "refs/heads/")
+		case line == "":
+			flush()
+		}
+	}
+	flush()
+	return result, nil
+}
+
+// RemoveWorktree removes the worktree registered at dir via
+// `git worktree remove`, run from root. Without force, git refuses to remove a
+// worktree with uncommitted or untracked changes; that refusal is surfaced to
+// the caller unchanged. With force it maps to `git worktree remove --force`,
+// which removes the worktree regardless of its dirty state.
+func RemoveWorktree(root, dir string, force bool) error {
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, dir)
+	_, err := run(root, args...)
+	return err
+}
+
+// DeleteBranch deletes the local branch, run from root. Without force it uses
+// `git branch -d`, which refuses to delete a branch that is not fully merged
+// (or is checked out elsewhere); with force it uses `git branch -D`, deleting
+// regardless of merge state. git's own error (e.g. "not fully merged") is
+// returned unchanged so the caller can report it.
+func DeleteBranch(root, branch string, force bool) error {
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	_, err := run(root, "branch", flag, branch)
+	return err
+}
+
 // canonical resolves symlinks when possible so path comparisons are reliable;
 // it falls back to a lexical clean when the path does not yet exist.
 func canonical(p string) string {
