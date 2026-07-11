@@ -45,6 +45,9 @@ func TestDefaults(t *testing.T) {
 	if d.KickoffMessage != "/goal achieve the goal(s) in @.planning/HANDOFF.md" {
 		t.Errorf("KickoffMessage = %q, want the default kickoff message", d.KickoffMessage)
 	}
+	if d.TrustPromptWait != 15 {
+		t.Errorf("TrustPromptWait = %d, want 15", d.TrustPromptWait)
+	}
 }
 
 func TestLoadFromOverridesClaudeKeys(t *testing.T) {

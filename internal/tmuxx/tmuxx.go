@@ -80,6 +80,16 @@ func PaneCurrentCommand(target string) (string, error) {
 	return tmuxOutput("display-message", "-p", "-t", "="+target, "#{pane_current_command}")
 }
 
+// CapturePane returns the visible text of target's pane (e.g. "session:window")
+// via `tmux capture-pane -p -J -t =<target>`. It is used to watch for Claude
+// Code's folder-trust prompt. The "=" exact-match prefix matches every other
+// session-bearing target.
+func CapturePane(target string) (string, error) {
+	// -J joins wrapped lines, so a marker that spans a soft line-wrap in a
+	// narrow pane still matches as one contiguous substring.
+	return tmuxOutput("capture-pane", "-p", "-J", "-t", "="+target)
+}
+
 // SendKeysLiteral sends s to target as literal text (`send-keys -l`), so tmux
 // does not interpret any word as a key name. Callers send a separate Enter via
 // SendEnter to submit the line. The "=" exact-match prefix guards against

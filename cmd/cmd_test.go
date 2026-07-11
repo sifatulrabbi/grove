@@ -8,9 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sifatulrabbi/grove/internal/testutil"
 )
+
+// Shrink the folder-trust watcher's polling so the command-layer tests never
+// incur real multi-second waits. This runs only in the test binary; the
+// production grove binary keeps the package defaults (400ms / trust_prompt_wait
+// seconds).
+func init() {
+	trustPollInterval = 1 * time.Millisecond
+	trustPollTimeoutOverride = 50 * time.Millisecond
+}
 
 // This file integration-tests grove's command layer end to end, in-process,
 // against real fixture git repositories and real fixture $HOME/$XDG_CONFIG_HOME
@@ -908,7 +918,7 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 	}
 
 	obj := decodeJSONObject(t, stdout)
-	wantKeys := []string{"path", "branch", "created", "session", "session_created", "handoff_seeded", "claude_launched"}
+	wantKeys := []string{"path", "branch", "created", "session", "session_created", "handoff_seeded", "claude_launched", "trust_prompt_accepted"}
 	if len(obj) != len(wantKeys) {
 		t.Fatalf("object = %v, want exactly the keys %v", obj, wantKeys)
 	}
@@ -916,6 +926,9 @@ func TestWorktreeNewJSONFreshCreate(t *testing.T) {
 		if _, ok := obj[k]; !ok {
 			t.Errorf("object = %v, missing key %q", obj, k)
 		}
+	}
+	if obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false when --open-claude was not passed", obj["trust_prompt_accepted"])
 	}
 
 	if obj["path"] != filepath.Join(repo, ".worktrees", "myrepo-fix-auth") {
@@ -1269,6 +1282,235 @@ func TestWorktreeOpenClaudeRequiresNew(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--open-claude") {
 		t.Errorf("error = %v, want it to mention --open-claude", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// grove worktree --new --open-claude: folder-trust watcher
+// ---------------------------------------------------------------------------
+
+// enterSends counts send-keys Enter invocations to the given (=-prefixed)
+// target -- one is the launch-line Enter; the trust watcher adds at most one.
+func enterSends(lines []string, target string) int {
+	return countWithPrefix(lines, "send-keys -t "+target+" Enter")
+}
+
+// defaultKickoff is the built-in kickoff_message (no placeholders, so it is sent
+// verbatim), used to build a realistic launch-line echo below.
+const defaultKickoff = "/goal achieve the goal(s) in @.planning/HANDOFF.md"
+
+// launchEchoFrame is the pane content grove's OWN launch line produces the
+// instant it is typed: the shell echoes the whole command -- kickoff text and
+// all -- before Claude has even booted. Every real capture starts with this, so
+// every scripted frame sequence must too. It carries the full kickoff but no
+// trust marker and no input-marker (❯) prefix, so the watcher must NOT treat it
+// as "ready" (the bug this guards against: matching the bare kickoff substring
+// fired on this echo and abandoned the watch before the trust prompt appeared).
+func launchEchoFrame() string {
+	return "user@host myrepo % if command -v claude-fable >/dev/null 2>&1; then " +
+		"claude-fable '" + defaultKickoff + "'; else claude '" + defaultKickoff + "'; fi\n"
+}
+
+// trustPromptFrame is a realistic capture of Claude Code's folder-trust screen.
+func trustPromptFrame() string {
+	return "Do you trust the files in this folder?\n\n  \xe2\x9d\xaf 1. Yes, I trust this folder\n    2. No, exit\n\n  Enter to confirm\n"
+}
+
+func TestOpenClaudeAutoAcceptsTrustPrompt(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0: the launch-line echo the shell prints instantly (realistic --
+	// carries the kickoff text but must NOT read as ready). Frame 1: the trust
+	// prompt. Frame 2: prompt dismissed (Claude running, no trust marker).
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		trustPromptFrame(),
+		"claude is running -- ? for shortcuts\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want it to log the trust acceptance", stderr)
+	}
+	// Exactly one Enter beyond the launch-line Enter (the single trust accept).
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
+	}
+	// The watcher had to poll PAST the echo frame to reach the trust prompt.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (must not exit on the launch-echo frame)", n)
+	}
+}
+
+func TestOpenClaudeReadyPaneExitsWithoutSending(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0 is the launch-line echo (must not read as ready); frame 1 shows
+	// Claude already running (chrome the shell never prints) -> fast exit.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"conversation view -- esc to interrupt\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false (already past trust)", obj["trust_prompt_accepted"])
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must NOT accept when there is no trust prompt", stderr)
+	}
+	// No Enter beyond the launch-line Enter.
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 1 {
+		t.Errorf("Enter sends to %s = %d, want 1 (launch only; watcher must send nothing)", target, n)
+	}
+	// The watcher must poll PAST the echo (>= 2 captures) but then exit on the
+	// ready frame rather than waiting out the timeout.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (must not exit on the launch-echo frame)", n)
+	}
+}
+
+func TestOpenClaudeTrustTimeoutSendsNothing(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0 is the launch-line echo; then unrecognizable content forever
+	// (no trust marker, no ready marker) -> the watcher must time out.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"..............\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (want exit 0 on timeout) (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false on timeout", obj["trust_prompt_accepted"])
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must never accept without the exact trust marker", stderr)
+	}
+	if !strings.Contains(stderr, "could not determine claude's folder-trust state") {
+		t.Errorf("stderr = %q, want a one-line 'could not determine' notice on timeout", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 1 {
+		t.Errorf("Enter sends to %s = %d, want 1 (launch only; no keys on timeout)", target, n)
+	}
+}
+
+func TestOpenClaudeTrustWatcherDisabled(t *testing.T) {
+	home, repo := fixtureRepo(t)
+	writeConfig(t, home, "trust_prompt_wait = 0\n")
+	ft := testutil.NewFakeTmux(t)
+	// Even if the trust prompt were showing (after the usual launch echo), a
+	// disabled watcher must never capture the pane at all.
+	ft.SetPaneFrames(t, launchEchoFrame(), trustPromptFrame())
+	t.Chdir(repo)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	obj := decodeJSONObject(t, stdout)
+	if obj["claude_launched"] != true {
+		t.Errorf("claude_launched = %v, want true (launch still happens with the watcher disabled)", obj["claude_launched"])
+	}
+	if obj["trust_prompt_accepted"] != false {
+		t.Errorf("trust_prompt_accepted = %v, want false when the watcher is disabled", obj["trust_prompt_accepted"])
+	}
+	// trust_prompt_wait = 0 means the watcher never captures the pane at all.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n != 0 {
+		t.Errorf("capture-pane count = %d, want 0 when trust_prompt_wait = 0", n)
+	}
+	if strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, must not accept when disabled", stderr)
+	}
+}
+
+// TestOpenClaudeIgnoresLaunchLineEcho is the dedicated regression guard for the
+// live-observed bug: the shell echoes grove's launch line (kickoff text and
+// all) the instant grove types it, before Claude boots. The watcher must NOT
+// mistake that echo for a running Claude and bail -- it must keep polling until
+// the trust prompt appears, then accept it. Bite: restoring the old bare-kickoff
+// ready check makes this fail exactly as observed (early exit, no keys,
+// trust_prompt_accepted=false, prompt left on screen).
+func TestOpenClaudeIgnoresLaunchLineEcho(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// Frame 0: ONLY the launch-line echo (full kickoff, no trust/ready markers).
+	// Frame 1: the trust prompt finally appears.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		trustPromptFrame(),
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true (the launch echo must not short-circuit the watch)", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
+	}
+	// It must have polled at least twice: the echo frame, then the trust frame.
+	if n := countWithPrefix(ft.Lines(t), "capture-pane"); n < 2 {
+		t.Errorf("capture-pane count = %d, want >= 2 (watcher must not exit on the launch echo)", n)
+	}
+}
+
+// TestOpenClaudeTrustWinsOverReadyMarker verifies trust is checked before
+// readiness: a single frame that contains BOTH the trust marker and a ready
+// chrome marker must be treated as a trust prompt and accepted.
+func TestOpenClaudeTrustWinsOverReadyMarker(t *testing.T) {
+	_, repo := fixtureRepo(t)
+	ft := testutil.NewFakeTmux(t)
+	t.Chdir(repo)
+
+	// After the launch echo, a frame carrying the trust marker AND ready chrome.
+	ft.SetPaneFrames(t,
+		launchEchoFrame(),
+		"Do you trust the files in this folder?\n  \xe2\x9d\xaf 1. Yes, I trust this folder\n  esc to interrupt\n",
+	)
+
+	stdout, stderr, err := runCLI(t, []string{"worktree", "--new", "agent", "--open-claude", "--json"})
+	if err != nil {
+		t.Fatalf("grove worktree --new --open-claude error = %v (stderr=%s)", err, stderr)
+	}
+	if obj := decodeJSONObject(t, stdout); obj["trust_prompt_accepted"] != true {
+		t.Errorf("trust_prompt_accepted = %v, want true (trust must win over a co-present ready marker)", obj["trust_prompt_accepted"])
+	}
+	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
+		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
+	}
+	target := "=proj-myrepo-agent:claude"
+	if n := enterSends(ft.Lines(t), target); n != 2 {
+		t.Errorf("Enter sends to %s = %d, want 2 (launch + trust accept, not a ready-exit)", target, n)
 	}
 }
 

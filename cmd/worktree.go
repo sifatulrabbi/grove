@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sifatulrabbi/grove/internal/config"
 	"github.com/sifatulrabbi/grove/internal/fsx"
@@ -116,13 +117,14 @@ func runWorktree(cmd *cobra.Command, _ []string) error {
 // tmux session applies (either --tmux was not passed, or tmux was absent and
 // the session step was skipped).
 type worktreeNewResult struct {
-	Path           string  `json:"path"`
-	Branch         string  `json:"branch"`
-	Created        bool    `json:"created"`
-	Session        *string `json:"session"`
-	SessionCreated bool    `json:"session_created"`
-	HandoffSeeded  bool    `json:"handoff_seeded"`
-	ClaudeLaunched bool    `json:"claude_launched"`
+	Path                string  `json:"path"`
+	Branch              string  `json:"branch"`
+	Created             bool    `json:"created"`
+	Session             *string `json:"session"`
+	SessionCreated      bool    `json:"session_created"`
+	HandoffSeeded       bool    `json:"handoff_seeded"`
+	ClaudeLaunched      bool    `json:"claude_launched"`
+	TrustPromptAccepted bool    `json:"trust_prompt_accepted"`
 }
 
 func runWorktreeNew(title string, useTmux, openClaude, goalGiven bool, goal string, useJSON bool) error {
@@ -230,23 +232,26 @@ func runWorktreeNew(title string, useTmux, openClaude, goalGiven bool, goal stri
 	// setupTmux already printed the skip notice and session is nil, so we
 	// simply do not launch (claude_launched stays false).
 	claudeLaunched := false
+	trustAccepted := false
 	if openClaude && session != nil {
-		launched, err := launchClaude(cfg, *session, title, branch, worktreeDir)
+		launched, trusted, err := launchClaude(cfg, *session, title, branch, worktreeDir)
 		if err != nil {
 			return err
 		}
 		claudeLaunched = launched
+		trustAccepted = trusted
 	}
 
 	if useJSON {
 		return json.NewEncoder(os.Stdout).Encode(&worktreeNewResult{
-			Path:           worktreeDir,
-			Branch:         branch,
-			Created:        created,
-			Session:        session,
-			SessionCreated: sessionCreated,
-			HandoffSeeded:  handoffSeeded,
-			ClaudeLaunched: claudeLaunched,
+			Path:                worktreeDir,
+			Branch:              branch,
+			Created:             created,
+			Session:             session,
+			SessionCreated:      sessionCreated,
+			HandoffSeeded:       handoffSeeded,
+			ClaudeLaunched:      claudeLaunched,
+			TrustPromptAccepted: trustAccepted,
 		})
 	}
 
@@ -306,15 +311,51 @@ func buildClaudeLaunchLine(command, fallback, msg string) string {
 		command, command, q, fallback, q)
 }
 
+// trustPromptMarker is the verbatim option text Claude Code shows on its
+// folder-trust screen. grove requires this exact string before ever sending a
+// keystroke, so it can never act on a lookalike.
+const trustPromptMarker = "Yes, I trust this folder"
+
+// claudeInputMarker prefixes a message Claude Code has taken into its input /
+// conversation view. It is the discriminator that makes ready-detection immune
+// to the shell echo of the launch line: the instant grove types that line, the
+// pane echoes `<prompt> if command -v ...; then claude-fable '<kickoff>'; ...`,
+// which contains the full kickoff text but is NOT prefixed by this marker (it
+// starts with the shell prompt and "if command -v"). Matching the kickoff only
+// when it follows this marker means grove never mistakes its own echoed launch
+// line for a running Claude and bails before the trust prompt even appears.
+const claudeInputMarker = "❯ "
+
+// claudeReadyMarkers are bits of Claude Code's running-UI chrome that the shell
+// never prints, so seeing any of them means Claude is already past trust and the
+// watcher can exit immediately instead of waiting out the timeout. These track
+// Claude Code's current UI text and may need updating if that text changes (the
+// watcher is best-effort and can be disabled with trust_prompt_wait = 0).
+var claudeReadyMarkers = []string{
+	"esc to interrupt", // shown while a turn is running
+	"? for shortcuts",  // input-box footer once the prompt is live
+}
+
+// trustPollInterval and trustPollTimeoutOverride tune the folder-trust
+// watcher's cadence. They are package vars (not constants) solely so the
+// in-package tests can shrink them and avoid real multi-second waits;
+// production uses trustPollInterval below and a timeout derived from
+// trust_prompt_wait (override left zero).
+var (
+	trustPollInterval        = 400 * time.Millisecond
+	trustPollTimeoutOverride time.Duration
+)
+
 // launchClaude sends the kickoff line into the session's claude window. It
 // resolves the configured window (falling back to the session's last window
 // with a notice when it is absent), then guards against a double launch: it
-// only sends when the pane is sitting at a shell prompt. It returns whether it
-// actually launched.
-func launchClaude(cfg config.Config, session, title, branch, path string) (bool, error) {
+// only sends when the pane is sitting at a shell prompt. After launching it
+// runs the folder-trust watcher. It returns whether it launched and whether it
+// auto-accepted the folder-trust prompt.
+func launchClaude(cfg config.Config, session, title, branch, path string) (launched, trustAccepted bool, err error) {
 	windows, err := tmuxx.ListWindows(session)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	windowName := cfg.ClaudeWindow
@@ -328,7 +369,7 @@ func launchClaude(cfg config.Config, session, title, branch, path string) (bool,
 	if !found {
 		if len(windows) == 0 {
 			fmt.Fprintf(os.Stderr, "no windows in session %s; skipping claude launch\n", session)
-			return false, nil
+			return false, false, nil
 		}
 		last := windows[len(windows)-1]
 		fmt.Fprintf(os.Stderr, "claude window %q not found in %s; using last window %q\n", windowName, session, last)
@@ -340,23 +381,126 @@ func launchClaude(cfg config.Config, session, title, branch, path string) (bool,
 	// else means a program (likely Claude) is already running there.
 	paneCmd, err := tmuxx.PaneCurrentCommand(target)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !tmuxx.IsShell(paneCmd) {
 		fmt.Fprintf(os.Stderr, "claude already running in %s (pane command %q); not relaunching\n", target, paneCmd)
-		return false, nil
+		return false, false, nil
 	}
 
 	msg := substituteKickoff(cfg.KickoffMessage, title, branch, path)
 	line := buildClaudeLaunchLine(cfg.ClaudeCommand, cfg.ClaudeFallback, msg)
 	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := tmuxx.SendEnter(target); err != nil {
-		return false, err
+		return false, false, err
 	}
 	fmt.Fprintf(os.Stderr, "launched claude in %s\n", target)
-	return true, nil
+
+	// Auto-accept Claude Code's folder-trust prompt if it appears. This is only
+	// safe because `target` is a worktree grove itself created from the repo the
+	// user invoked it in -- so trusting it is trusting the user's own code.
+	// grove must NEVER generalize this into an "auto-accept any prompt"
+	// mechanism: it acts solely on the exact trustPromptMarker below.
+	trustAccepted = watchTrustPrompt(cfg, target, msg)
+	return true, trustAccepted, nil
+}
+
+// watchTrustPrompt polls the claude window's pane for Claude Code's
+// folder-trust prompt and auto-accepts it. It is best-effort: any tmux error is
+// logged and ends the watch without failing the command. It returns whether it
+// accepted the prompt. The watcher is disabled (a no-op, no captures) when
+// trust_prompt_wait <= 0.
+func watchTrustPrompt(cfg config.Config, target, kickoff string) bool {
+	if cfg.TrustPromptWait <= 0 {
+		return false
+	}
+	timeout := time.Duration(cfg.TrustPromptWait) * time.Second
+	if trustPollTimeoutOverride > 0 {
+		timeout = trustPollTimeoutOverride
+	}
+	deadline := time.Now().Add(timeout)
+
+	for {
+		pane, err := tmuxx.CapturePane(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "could not read %s to check for the folder-trust prompt: %v\n", target, err)
+			return false
+		}
+		// Trust is checked BEFORE readiness in every frame: if the trust prompt
+		// is on screen we accept it no matter what else the pane shows.
+		switch {
+		case strings.Contains(pane, trustPromptMarker):
+			// Positive, exact match: accept ONCE, then confirm it's gone (never
+			// a second Enter).
+			if err := tmuxx.SendEnter(target); err != nil {
+				fmt.Fprintf(os.Stderr, "found the folder-trust prompt in %s but could not accept it: %v\n", target, err)
+				return false
+			}
+			fmt.Fprintln(os.Stderr, "accepted claude folder-trust prompt")
+			confirmTrustDismissed(target)
+			return true
+		case claudeSeemsReady(pane, kickoff):
+			// Already past trust -- do not wait out the timeout.
+			return false
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintf(os.Stderr, "could not determine claude's folder-trust state in %s within %ds; leaving it to you (the kickoff still submits once trust is accepted)\n", target, cfg.TrustPromptWait)
+			return false
+		}
+		time.Sleep(trustPollInterval)
+	}
+}
+
+// confirmTrustDismissed polls briefly, after accepting the trust prompt, only
+// to observe the prompt text disappear. It sends no keys; it exists so the
+// stderr timeline reflects a settled state and never re-triggers acceptance.
+func confirmTrustDismissed(target string) {
+	deadline := time.Now().Add(trustPollInterval * 5)
+	for time.Now().Before(deadline) {
+		time.Sleep(trustPollInterval)
+		pane, err := tmuxx.CapturePane(target)
+		if err != nil || !strings.Contains(pane, trustPromptMarker) {
+			return
+		}
+	}
+}
+
+// claudeSeemsReady reports whether the pane shows Claude Code already running
+// (past any trust prompt): either Claude has echoed the kickoff into its own
+// input/conversation view, or a bit of its running-UI chrome is present.
+//
+// It deliberately does NOT match the bare kickoff substring: the shell echoes
+// the entire launch line (kickoff text included) the instant grove types it,
+// long before Claude boots, so a bare-substring match would fire on grove's own
+// echo and abandon the watch before the trust prompt ever appears.
+func claudeSeemsReady(pane, kickoff string) bool {
+	if m := kickoffEchoMarker(kickoff); m != "" && strings.Contains(pane, m) {
+		return true
+	}
+	for _, m := range claudeReadyMarkers {
+		if strings.Contains(pane, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// kickoffEchoMarker returns the claudeInputMarker-prefixed leading slice of the
+// kickoff that appears once Claude echoes the submitted message, or "" when the
+// kickoff is too short to match safely. The input-marker prefix is what keeps
+// this from matching the shell echo of the launch line (see claudeInputMarker).
+func kickoffEchoMarker(kickoff string) string {
+	k := strings.TrimSpace(kickoff)
+	const minLen, maxLen = 8, 28
+	if len(k) < minLen {
+		return ""
+	}
+	if len(k) > maxLen {
+		k = k[:maxLen]
+	}
+	return claudeInputMarker + k
 }
 
 // worktreeListEntry is one element of the --list --json array. session is the

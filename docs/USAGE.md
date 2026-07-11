@@ -62,6 +62,7 @@ If `tmux` is not found on `PATH`, the session step is skipped entirely with a on
 - The kickoff message comes from `kickoff_message` (default `/goal achieve the goal(s) in @.planning/HANDOFF.md`), with the placeholders `{title}`, `{branch}`, and `{path}` substituted with the worktree's actual title, branch, and absolute path before it is sent.
 - **Double-launch guard**: before typing anything, grove checks what the claude window's pane is currently running (`tmux display-message -p '#{pane_current_command}'`). It only launches when the pane is sitting at a plain shell (`zsh`, `bash`, `sh`, `fish`, `dash`, `ksh`, with or without the login-shell `-` prefix); if anything else is running there (most likely an already-running Claude), grove logs `claude already running in <session>:<window>; not relaunching` on stderr and skips — it never types over a live session. This is what makes re-running `--new --open-claude` on an existing worktree safe: the first run launches Claude, every later run is a no-op until that pane goes idle again.
 - **Window fallback**: if the configured `claude_window` isn't one of the session's windows (e.g. a custom `tmux_windows` list without a `claude` entry), grove uses the session's last window instead and logs a notice (`claude window "claude" not found in <session>; using last window "<name>"`). If the session has no windows at all, the launch is skipped with a notice.
+- **Folder-trust prompt**: when Claude Code boots in a directory it has never trusted, it stops at a "Do you trust the files in this folder?" prompt before processing the kickoff. After sending the launch line, grove watches the claude window's pane (via `tmux capture-pane`) for up to `trust_prompt_wait` seconds (default `15`) and, if it sees the exact prompt text, presses Enter once to accept it, logging `accepted claude folder-trust prompt`. It never sends a key without matching that exact marker; if Claude is already past the prompt it stops watching immediately, and on timeout it sends nothing and logs a one-line notice (the kickoff still submits on its own once trust is accepted). This is safe only because the worktree is one grove itself created from your repo — grove does not auto-accept any other prompt. Detection matches Claude Code's current on-screen text; set `trust_prompt_wait = 0` to disable the watcher entirely.
 - **tmux absent**: exactly as with plain `--tmux`, if `tmux` isn't on `PATH` the session step (and therefore the launch) is skipped with a notice; the worktree is still created and the command still exits `0`.
 - `--open-claude` requires `--new`; combining it with `--list` is a one-line error.
 
@@ -87,7 +88,7 @@ This creates the worktree and session, seeds `.planning/HANDOFF.md` with that go
 With `--json`, `--new` prints a single JSON object to stdout instead of the plain path, and no other text touches stdout (human-readable logging still goes to stderr as usual):
 
 ```json
-{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": null, "session_created": false, "handoff_seeded": false, "claude_launched": false}
+{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": null, "session_created": false, "handoff_seeded": false, "claude_launched": false, "trust_prompt_accepted": false}
 ```
 
 - `created` is `false` when the worktree already existed and was reused (idempotent re-run) rather than freshly created.
@@ -95,17 +96,18 @@ With `--json`, `--new` prints a single JSON object to stdout instead of the plai
 - `session_created` is `true` only when a new tmux session was created; it is `false` when the session was reused, or when there is no session at all (`session` is `null`).
 - `handoff_seeded` is `true` only when `--goal` was passed and a fresh `HANDOFF.md` was actually written; it is `false` when `--goal` was not passed, or when a handoff note already existed and was left untouched.
 - `claude_launched` is `true` only when `--open-claude` was passed and grove actually typed the kickoff into the claude window; it is `false` when `--open-claude` was not passed, when tmux was unavailable, or when the double-launch guard found the pane already busy.
+- `trust_prompt_accepted` is `true` only when the folder-trust watcher saw Claude Code's trust prompt and accepted it; it is `false` when no prompt appeared, when Claude was already past it, on timeout, or when the watcher was disabled (`trust_prompt_wait = 0`).
 
 Example, e.g. with `--tmux` and a fresh session:
 
 ```json
-{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true, "handoff_seeded": false, "claude_launched": false}
+{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true, "handoff_seeded": false, "claude_launched": false, "trust_prompt_accepted": false}
 ```
 
 Example, e.g. the one-shot form above (`--open-claude --goal "..."`, fresh worktree and session):
 
 ```json
-{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true, "handoff_seeded": true, "claude_launched": true}
+{"path": "/home/you/myrepo/.worktrees/myrepo-fix-auth", "branch": "sifatul/fix-auth", "created": true, "session": "proj-myrepo-fix-auth", "session_created": true, "handoff_seeded": true, "claude_launched": true, "trust_prompt_accepted": true}
 ```
 
 ### `grove worktree --list [--json]`
@@ -246,3 +248,4 @@ kickoff_message = "/goal achieve the goal(s) in @.planning/HANDOFF.md"
 | `claude_fallback` | Claude CLI used when `claude_command` doesn't resolve in that shell. Same single-token restriction and empty-value fallback as `claude_command`. |
 | `claude_window` | Name of the tmux window `--open-claude` launches into. If a session doesn't have a window by this name, grove falls back to the session's last window and logs a notice. |
 | `kickoff_message` | First message submitted to the Claude CLI on launch. Supports the placeholders `{title}`, `{branch}`, and `{path}`, substituted with the worktree's title, branch, and absolute path. |
+| `trust_prompt_wait` | Seconds `--open-claude` watches the claude window for Claude Code's folder-trust prompt and auto-accepts it (default `15`). `0` disables the watcher. |

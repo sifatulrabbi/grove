@@ -21,6 +21,13 @@ import (
 // session is launch-ready; a test sets it to a non-shell command (e.g. "node")
 // to simulate a busy pane.
 //
+// capture-pane (used by the folder-trust watcher) returns scripted pane frames
+// from $TMUX_FAKE_PANE_DIR (files named 0, 1, 2, ...), advancing a counter in
+// $TMUX_FAKE_PANE_IDX on each call and sticking on the last frame. When no
+// frames are scripted it returns running-UI chrome so the watcher treats the
+// pane as already-past-trust and exits immediately (keeping unrelated
+// --open-claude tests fast).
+//
 // Target (-t) resolution faithfully models real tmux: a bare name matches a
 // live session EXACTLY first, then by PREFIX (so "proj-repo-fix" would resolve
 // to a live "proj-repo-fix-auth"); a "="-prefixed name matches EXACTLY only.
@@ -114,6 +121,23 @@ case "$1" in
     fi
     exit 0
     ;;
+  capture-pane)
+    # tmux capture-pane -p -t TARGET
+    if [ -n "$TMUX_FAKE_PANE_DIR" ] && [ -n "$(ls -A "$TMUX_FAKE_PANE_DIR" 2>/dev/null)" ]; then
+      idx=$(cat "$TMUX_FAKE_PANE_IDX" 2>/dev/null)
+      [ -z "$idx" ] && idx=0
+      if [ -f "$TMUX_FAKE_PANE_DIR/$idx" ]; then
+        cat "$TMUX_FAKE_PANE_DIR/$idx"
+        echo $((idx + 1)) > "$TMUX_FAKE_PANE_IDX"
+      else
+        last=$(ls "$TMUX_FAKE_PANE_DIR" | sort -n | tail -1)
+        cat "$TMUX_FAKE_PANE_DIR/$last"
+      fi
+    else
+      printf '%s\n' "claude running -- ? for shortcuts"
+    fi
+    exit 0
+    ;;
   kill-session)
     # tmux kill-session -t TARGET
     name=$(resolve_session "${3%%:*}") || exit 1
@@ -136,6 +160,8 @@ type FakeTmux struct {
 	LogPath     string // records one line per invocation (space-joined argv)
 	StatePath   string // newline-separated list of "live" session names
 	WindowsPath string // records "session<TAB>window" for each created window
+	PaneDir     string // scripted capture-pane frames (files named 0, 1, 2, ...)
+	PaneIdxPath string // current capture-pane frame index
 }
 
 // NewFakeTmux writes a fake tmux binary into a fresh directory and prepends
@@ -152,6 +178,8 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 		LogPath:     filepath.Join(dir, "tmux.log"),
 		StatePath:   filepath.Join(dir, "tmux.sessions"),
 		WindowsPath: filepath.Join(dir, "tmux.windows"),
+		PaneDir:     filepath.Join(dir, "panes"),
+		PaneIdxPath: filepath.Join(dir, "pane.idx"),
 	}
 	if err := os.WriteFile(f.LogPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed log: %v", err)
@@ -162,6 +190,9 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	if err := os.WriteFile(f.WindowsPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed windows: %v", err)
 	}
+	if err := os.MkdirAll(f.PaneDir, 0o755); err != nil {
+		t.Fatalf("faketmux: seed pane dir: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fakeTmuxScript), 0o755); err != nil {
 		t.Fatalf("faketmux: write stub: %v", err)
 	}
@@ -170,9 +201,36 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	t.Setenv("TMUX_FAKE_STATE", f.StatePath)
 	t.Setenv("TMUX_FAKE_WINDOWS", f.WindowsPath)
 	t.Setenv("TMUX_FAKE_PANE_CMD", "")
+	t.Setenv("TMUX_FAKE_PANE_DIR", f.PaneDir)
+	t.Setenv("TMUX_FAKE_PANE_IDX", f.PaneIdxPath)
 	t.Setenv("TMUX_FAKE_EXIT_CODE", "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return f
+}
+
+// SetPaneFrames scripts the sequence of pane snapshots capture-pane returns:
+// the first call yields frames[0], the next frames[1], and so on, sticking on
+// the last frame once exhausted. With no frames set (the default), capture-pane
+// returns running-UI chrome so the trust watcher exits immediately.
+func (f *FakeTmux) SetPaneFrames(t *testing.T, frames ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(f.PaneDir)
+	if err != nil {
+		t.Fatalf("faketmux: read pane dir: %v", err)
+	}
+	for _, e := range entries {
+		if err := os.Remove(filepath.Join(f.PaneDir, e.Name())); err != nil {
+			t.Fatalf("faketmux: clear pane frame: %v", err)
+		}
+	}
+	for i, fr := range frames {
+		if err := os.WriteFile(filepath.Join(f.PaneDir, strconv.Itoa(i)), []byte(fr), 0o644); err != nil {
+			t.Fatalf("faketmux: write pane frame %d: %v", i, err)
+		}
+	}
+	if err := os.WriteFile(f.PaneIdxPath, []byte("0"), 0o644); err != nil {
+		t.Fatalf("faketmux: reset pane idx: %v", err)
+	}
 }
 
 // SetPaneCommand makes the stub's display-message report cmd as the claude

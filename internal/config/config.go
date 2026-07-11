@@ -43,24 +43,29 @@ type Config struct {
 	// KickoffMessage is the first message sent to the Claude CLI. The
 	// placeholders {title}, {branch}, and {path} are substituted at launch.
 	KickoffMessage string `toml:"kickoff_message"`
+	// TrustPromptWait is how many seconds --open-claude watches the claude
+	// window for Claude Code's folder-trust prompt and auto-accepts it. 0 (or
+	// negative) disables the watcher entirely.
+	TrustPromptWait int `toml:"trust_prompt_wait"`
 }
 
 // Defaults returns the built-in configuration used when no config file exists
 // or when a given key is omitted from the file.
 func Defaults() Config {
 	return Config{
-		ProjectsDir:    "~/projects",
-		WorkDir:        "~/work",
-		DefaultCompany: "sequesto",
-		BranchPrefix:   "sifatul/",
-		CopyPatterns:   []string{".env", ".env.*", "CLAUDE.local.md"},
-		CreateDirs:     []string{".planning", ".tmp"},
-		SessionPrefix:  "proj-",
-		TmuxWindows:    []string{"edit", "shell", "server", "claude"},
-		ClaudeCommand:  "claude-fable",
-		ClaudeFallback: "claude",
-		ClaudeWindow:   "claude",
-		KickoffMessage: "/goal achieve the goal(s) in @.planning/HANDOFF.md",
+		ProjectsDir:     "~/projects",
+		WorkDir:         "~/work",
+		DefaultCompany:  "sequesto",
+		BranchPrefix:    "sifatul/",
+		CopyPatterns:    []string{".env", ".env.*", "CLAUDE.local.md"},
+		CreateDirs:      []string{".planning", ".tmp"},
+		SessionPrefix:   "proj-",
+		TmuxWindows:     []string{"edit", "shell", "server", "claude"},
+		ClaudeCommand:   "claude-fable",
+		ClaudeFallback:  "claude",
+		ClaudeWindow:    "claude",
+		KickoffMessage:  "/goal achieve the goal(s) in @.planning/HANDOFF.md",
+		TrustPromptWait: 15,
 	}
 }
 
