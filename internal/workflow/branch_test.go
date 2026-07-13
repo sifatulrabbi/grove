@@ -47,6 +47,17 @@ func TestExplicitBranchFetchesAndAdoptsUpstream(t *testing.T) {
 	t.Chdir(repo)
 	engine := NewEngine(io.Discard)
 	settings := WorktreeSettings{BranchPrefix: "task/", SessionPrefix: "test-proj-"}
+	beforePlanRef := testutil.RunGit(t, repo, "rev-parse", "origin/nahiyan/review")
+	plan, err := engine.PlanWorktree(settings, CreateWorktreeOptions{Title: "review", Branch: "nahiyan/review", GuardCollisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.WouldFetch || plan.Commit == beforePlanRef {
+		t.Fatalf("plan = %+v, want newer upstream commit without local ref update", plan)
+	}
+	if afterPlanRef := testutil.RunGit(t, repo, "rev-parse", "origin/nahiyan/review"); afterPlanRef != beforePlanRef {
+		t.Fatalf("dry-run changed remote-tracking ref from %s to %s", beforePlanRef, afterPlanRef)
+	}
 
 	result, err := engine.CreateWorktree(settings, CreateWorktreeOptions{Title: "review", Branch: "nahiyan/review", GuardCollisions: true})
 	if err != nil {

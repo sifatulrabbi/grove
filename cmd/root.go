@@ -38,6 +38,7 @@ func newRootCmd() *cobra.Command {
 	c.AddCommand(newFinishCmd())
 	c.AddCommand(newPublishCmd())
 	c.AddCommand(newDoctorCmd())
+	c.AddCommand(newConfigCmd())
 	c.AddCommand(newUsageCmd())
 	c.AddCommand(newWorktreeCmd())
 	c.AddCommand(newSkillCmd())

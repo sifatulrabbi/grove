@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 )
 
 // Match reports whether name (a file's base name) matches any of the glob
@@ -23,6 +24,42 @@ func Match(name string, patterns []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// ListMatching returns source-relative paths that match patterns without
+// modifying the filesystem. Directories in skipDirs are not descended into.
+func ListMatching(srcRoot string, patterns, skipDirs []string) ([]string, error) {
+	skip := make(map[string]bool, len(skipDirs))
+	for _, d := range skipDirs {
+		skip[filepath.Base(d)] = true
+	}
+	var matches []string
+	err := filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != srcRoot && skip[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ok, err := Match(d.Name(), patterns)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		matches = append(matches, rel)
+		return nil
+	})
+	sort.Strings(matches)
+	return matches, err
 }
 
 // CopyMatching recursively walks srcRoot and copies every file whose base name

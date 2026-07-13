@@ -66,6 +66,36 @@ func FetchRemoteBranch(root, remote, branch string) (string, error) {
 	return remoteRef, nil
 }
 
+// RemoteBranchOID queries one exact upstream branch without updating local
+// refs, making it suitable for dry-run planning.
+func RemoteBranchOID(root, remote, branch string) (string, error) {
+	cmd := exec.Command("git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", errGitMissing
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
+			return "", &RemoteBranchNotFoundError{Remote: remote, Branch: branch}
+		}
+		message := ""
+		if exitErr != nil {
+			message = strings.TrimSpace(string(exitErr.Stderr))
+		}
+		if message == "" {
+			message = err.Error()
+		}
+		return "", fmt.Errorf("querying %s on %s: %s", branch, remote, message)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 2 {
+		return "", &RemoteBranchNotFoundError{Remote: remote, Branch: branch}
+	}
+	return fields[0], nil
+}
+
 func BranchCheckedOutAt(root, branch string) (string, error) {
 	out, err := run(root, "worktree", "list", "--porcelain")
 	if err != nil {

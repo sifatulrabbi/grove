@@ -48,19 +48,19 @@ func normalizeBranchRequest(root, requested string) (branch, remote string, remo
 	return requested, "", false, nil
 }
 
-func resolveExplicitBranch(root, requested, task string) (branchSelection, error) {
-	branch, remote, remoteQualified, err := normalizeBranchRequest(root, requested)
+func inspectExplicitBranch(root, requested, task string) (branch, remote string, remoteQualified, localExists bool, err error) {
+	branch, remote, remoteQualified, err = normalizeBranchRequest(root, requested)
 	if err != nil {
-		return branchSelection{}, err
+		return "", "", false, false, err
 	}
-	localExists, err := gitx.BranchExists(root, branch)
+	localExists, err = gitx.BranchExists(root, branch)
 	if err != nil {
-		return branchSelection{}, err
+		return "", "", false, false, err
 	}
 	if checkedOut, err := gitx.BranchCheckedOutAt(root, branch); err != nil {
-		return branchSelection{}, err
+		return "", "", false, false, err
 	} else if checkedOut != "" {
-		return branchSelection{}, &ActionableError{
+		return "", "", false, false, &ActionableError{
 			Code: "branch_checked_out", Message: fmt.Sprintf("branch %s is already checked out at %s", branch, checkedOut),
 			Candidates: []string{checkedOut},
 		}
@@ -68,12 +68,12 @@ func resolveExplicitBranch(root, requested, task string) (branchSelection, error
 
 	remotes, err := gitx.Remotes(root)
 	if err != nil {
-		return branchSelection{}, err
+		return "", "", false, false, err
 	}
 	if remote == "" && localExists {
 		remote, err = gitx.UpstreamRemote(root, branch)
 		if err != nil {
-			return branchSelection{}, err
+			return "", "", false, false, err
 		}
 	}
 	if remote == "" {
@@ -97,10 +97,18 @@ func resolveExplicitBranch(root, requested, task string) (branchSelection, error
 		}
 		sort.Strings(candidates)
 		sort.Strings(commands)
-		return branchSelection{}, &ActionableError{
+		return "", "", false, false, &ActionableError{
 			Code: "remote_ambiguous", Message: fmt.Sprintf("branch %s has no unambiguous upstream remote", branch),
 			Candidates: candidates, SuggestedCommands: commands,
 		}
+	}
+	return branch, remote, remoteQualified, localExists, nil
+}
+
+func resolveExplicitBranch(root, requested, task string) (branchSelection, error) {
+	branch, remote, remoteQualified, localExists, err := inspectExplicitBranch(root, requested, task)
+	if err != nil {
+		return branchSelection{}, err
 	}
 	if remote == "" {
 		if localExists {
@@ -164,6 +172,66 @@ func resolveExplicitBranch(root, requested, task string) (branchSelection, error
 		Code:       "branch_not_fast_forward",
 		Message:    fmt.Sprintf("local branch %s is ahead of or diverged from fetched %s; Grove will not rewrite it", branch, selection.SourceRef),
 		Candidates: []string{"local: " + localSummary, "upstream: " + remoteSummary},
+	}
+}
+
+func planExplicitBranch(root, requested, task string) (branchSelection, error) {
+	branch, remote, remoteQualified, localExists, err := inspectExplicitBranch(root, requested, task)
+	if err != nil {
+		return branchSelection{}, err
+	}
+	if remote == "" {
+		if !localExists {
+			return branchSelection{}, branchNotFoundError(task, requested, nil)
+		}
+		oid, err := gitx.RefOID(root, "refs/heads/"+branch)
+		if err != nil {
+			return branchSelection{}, err
+		}
+		return branchSelection{Branch: branch, Commit: oid}, nil
+	}
+	remoteOID, queryErr := gitx.RemoteBranchOID(root, remote, branch)
+	if queryErr != nil {
+		var notFound *gitx.RemoteBranchNotFoundError
+		if errors.As(queryErr, &notFound) {
+			if localExists && !remoteQualified {
+				oid, err := gitx.RefOID(root, "refs/heads/"+branch)
+				if err != nil {
+					return branchSelection{}, err
+				}
+				return branchSelection{Branch: branch, Remote: remote, Commit: oid}, nil
+			}
+			return branchSelection{}, branchNotFoundError(task, requested, []string{remote + "/" + branch})
+		}
+		return branchSelection{}, queryErr
+	}
+	selection := branchSelection{
+		Branch: branch, Remote: remote, SourceRef: remote + "/" + branch,
+		Commit: remoteOID, CreateTracking: !localExists, FetchedUpstream: true,
+	}
+	if !localExists {
+		return selection, nil
+	}
+	localRef := "refs/heads/" + branch
+	localOID, err := gitx.RefOID(root, localRef)
+	if err != nil {
+		return branchSelection{}, err
+	}
+	if localOID == remoteOID {
+		return selection, nil
+	}
+	behind, err := gitx.IsAncestor(root, localOID, remoteOID)
+	if err != nil {
+		return branchSelection{}, err
+	}
+	if behind {
+		selection.FastForwarded = true
+		return selection, nil
+	}
+	return branchSelection{}, &ActionableError{
+		Code:       "branch_not_fast_forward",
+		Message:    fmt.Sprintf("local branch %s is ahead of or diverged from upstream %s; Grove will not rewrite it", branch, selection.SourceRef),
+		Candidates: []string{"local: " + localOID, "upstream: " + remoteOID},
 	}
 }
 
