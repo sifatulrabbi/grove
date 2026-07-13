@@ -40,10 +40,13 @@ func NewEngine(errOut io.Writer) *Engine {
 
 // CreateWorktreeOptions describes agent-neutral worktree preparation.
 type CreateWorktreeOptions struct {
-	Title     string
-	UseTmux   bool
-	GoalGiven bool
-	Goal      string
+	Title           string
+	UseTmux         bool
+	GoalGiven       bool
+	Goal            string
+	Branch          string
+	GuardCollisions bool
+	ForceNewBranch  bool
 }
 
 // WorktreeSettings are the profile-resolved settings needed by the worktree
@@ -62,6 +65,10 @@ type WorktreeResult struct {
 	Path           string
 	Branch         string
 	Disposition    BranchDisposition
+	SourceRef      string
+	Commit         string
+	Fetched        bool
+	FastForwarded  bool
 	Created        bool
 	Session        *string
 	SessionCreated bool
@@ -87,9 +94,12 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 	repoName := filepath.Base(root)
 	worktreeDir := filepath.Join(root, ".worktrees", repoName+"-"+opts.Title)
 	branch := settings.BranchPrefix + opts.Title
-
-	if err := gitx.EnsureExcluded(root, ".worktrees/"); err != nil {
-		return WorktreeResult{}, err
+	var selection branchSelection
+	if opts.Branch != "" {
+		branch, _, _, err = normalizeBranchRequest(root, opts.Branch)
+		if err != nil {
+			return WorktreeResult{}, err
+		}
 	}
 
 	registered, err := gitx.IsRegisteredWorktree(root, worktreeDir)
@@ -99,6 +109,20 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 	created := !registered
 	disposition := BranchUnknown
 	if registered {
+		actual, err := gitx.WorktreeBranch(root, worktreeDir)
+		if err != nil {
+			return WorktreeResult{}, err
+		}
+		if opts.Branch != "" && actual != branch {
+			return WorktreeResult{}, &ActionableError{
+				Code:       "worktree_branch_mismatch",
+				Message:    fmt.Sprintf("worktree %s already uses branch %s, not requested branch %s", worktreeDir, actual, branch),
+				Candidates: []string{actual, branch},
+			}
+		}
+		if actual != "" {
+			branch = actual
+		}
 		fmt.Fprintf(e.Err, "worktree already exists at %s (reusing)\n", worktreeDir)
 		if p, ok, err := readWorktreeProvenance(root, worktreeDir); err == nil && ok {
 			disposition = p.Disposition
@@ -106,24 +130,68 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 			fmt.Fprintf(e.Err, "warning: %v; treating branch ownership as unknown\n", err)
 		}
 	} else {
+		if opts.Branch != "" {
+			selection, err = resolveExplicitBranch(root, opts.Branch, opts.Title)
+			if err != nil {
+				return WorktreeResult{}, err
+			}
+			branch = selection.Branch
+		} else if opts.GuardCollisions && !opts.ForceNewBranch {
+			exists, err := gitx.BranchExists(root, branch)
+			if err != nil {
+				return WorktreeResult{}, err
+			}
+			if !exists {
+				candidates, err := gitx.BranchesWithLeaf(root, opts.Title)
+				if err != nil {
+					return WorktreeResult{}, err
+				}
+				if len(candidates) > 0 {
+					return WorktreeResult{}, branchCollisionError(opts.Title, candidates)
+				}
+			}
+		}
+
+		if err := gitx.EnsureExcluded(root, ".worktrees/"); err != nil {
+			return WorktreeResult{}, err
+		}
 		exists, err := gitx.BranchExists(root, branch)
 		if err != nil {
 			return WorktreeResult{}, err
 		}
-		if err := gitx.AddWorktree(copySrc, worktreeDir, branch, !exists); err != nil {
+		switch {
+		case selection.CreateTracking:
+			err = gitx.AddTrackingWorktree(copySrc, worktreeDir, branch, "refs/remotes/"+selection.SourceRef)
+		case opts.Branch != "":
+			err = gitx.AddWorktree(copySrc, worktreeDir, branch, false)
+		default:
+			err = gitx.AddWorktree(copySrc, worktreeDir, branch, !exists)
+		}
+		if err != nil {
 			return WorktreeResult{}, err
 		}
-		if exists {
+		if opts.Branch != "" || exists {
 			disposition = BranchAdopted
 		} else {
 			disposition = BranchCreated
 		}
 		if err := writeWorktreeProvenance(root, worktreeDir, worktreeProvenance{
-			Title: opts.Title, Branch: branch, Disposition: disposition,
+			Title: opts.Title, Branch: branch, Disposition: disposition, SourceRef: selection.SourceRef,
 		}); err != nil {
 			return WorktreeResult{}, fmt.Errorf("recording Grove worktree provenance: %v", err)
 		}
 		fmt.Fprintf(e.Err, "created worktree at %s on branch %s\n", worktreeDir, branch)
+		if selection.FetchedUpstream {
+			fmt.Fprintf(e.Err, "fetched %s at %s\n", selection.SourceRef, selection.Commit)
+		}
+		if selection.FastForwarded {
+			fmt.Fprintf(e.Err, "fast-forwarded local branch %s\n", branch)
+		}
+	}
+	if registered {
+		if err := gitx.EnsureExcluded(root, ".worktrees/"); err != nil {
+			return WorktreeResult{}, err
+		}
 	}
 
 	skipDirs := append([]string{".git", "node_modules", ".worktrees"}, settings.CreateDirs...)
@@ -174,6 +242,10 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 		Path:           worktreeDir,
 		Branch:         branch,
 		Disposition:    disposition,
+		SourceRef:      selection.SourceRef,
+		Commit:         selection.Commit,
+		Fetched:        selection.FetchedUpstream,
+		FastForwarded:  selection.FastForwarded,
 		Created:        created,
 		Session:        session,
 		SessionCreated: sessionCreated,

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -21,17 +22,24 @@ func newWorkCmd() *cobra.Command {
 		RunE: runWork,
 	}
 	c.Flags().Bool("json", false, "emit machine-readable JSON on stdout")
+	c.Flags().String("branch", "", "adopt an existing local or upstream branch")
+	c.Flags().Bool("force-new-branch", false, "create the conventional branch despite same-leaf candidates")
 	return c
 }
 
 type workResult struct {
-	Path           string  `json:"path"`
-	Branch         string  `json:"branch"`
-	Created        bool    `json:"created"`
-	Session        *string `json:"session"`
-	SessionCreated bool    `json:"session_created"`
-	HandoffSeeded  bool    `json:"handoff_seeded"`
-	Profile        string  `json:"profile"`
+	Path              string                     `json:"path"`
+	Branch            string                     `json:"branch"`
+	BranchDisposition workflow.BranchDisposition `json:"branch_disposition"`
+	SourceRef         string                     `json:"source_ref,omitempty"`
+	Commit            string                     `json:"commit,omitempty"`
+	Fetched           bool                       `json:"fetched"`
+	FastForwarded     bool                       `json:"fast_forwarded"`
+	Created           bool                       `json:"created"`
+	Session           *string                    `json:"session"`
+	SessionCreated    bool                       `json:"session_created"`
+	HandoffSeeded     bool                       `json:"handoff_seeded"`
+	Profile           string                     `json:"profile"`
 }
 
 func runWork(cmd *cobra.Command, args []string) error {
@@ -65,14 +73,27 @@ func runWork(cmd *cobra.Command, args []string) error {
 	}
 
 	goal, goalGiven := values["to"]
+	branch, _ := cmd.Flags().GetString("branch")
+	forceNewBranch, _ := cmd.Flags().GetBool("force-new-branch")
+	if branch != "" && forceNewBranch {
+		return fmt.Errorf("--branch and --force-new-branch are mutually exclusive")
+	}
 	prepared, err := workflow.NewEngine(os.Stderr).CreateWorktree(profileWorktreeSettings(profile), workflow.CreateWorktreeOptions{
 		Title: task, UseTmux: true, GoalGiven: goalGiven, Goal: goal,
+		Branch: branch, GuardCollisions: true, ForceNewBranch: forceNewBranch,
 	})
 	if err != nil {
+		useJSON, _ := cmd.Flags().GetBool("json")
+		var actionable *workflow.ActionableError
+		if useJSON && errors.As(err, &actionable) {
+			_ = json.NewEncoder(os.Stdout).Encode(actionable)
+		}
 		return err
 	}
 	result := workResult{
 		Path: prepared.Path, Branch: prepared.Branch, Created: prepared.Created,
+		BranchDisposition: prepared.Disposition, SourceRef: prepared.SourceRef,
+		Commit: prepared.Commit, Fetched: prepared.Fetched, FastForwarded: prepared.FastForwarded,
 		Session: prepared.Session, SessionCreated: prepared.SessionCreated,
 		HandoffSeeded: prepared.HandoffSeeded, Profile: profile.Name,
 	}
