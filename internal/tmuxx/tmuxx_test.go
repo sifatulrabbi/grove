@@ -2,6 +2,7 @@ package tmuxx
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sifatulrabbi/grove/internal/testutil"
@@ -196,10 +197,56 @@ func TestSendKeysLiteralAndEnter(t *testing.T) {
 		t.Fatalf("SendEnter() error = %v", err)
 	}
 	want := []string{
-		"send-keys -t =proj-x:claude -l " + line,
-		"send-keys -t =proj-x:claude Enter",
+		"send-keys -t =proj-x:=claude -l " + line,
+		"send-keys -t =proj-x:=claude Enter",
 	}
 	assertLines(t, ft.Lines(t), want)
+}
+
+func TestPaneOperationsTargetSessionAndWindowExactly(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	if _, err := PaneCurrentCommand("proj-api:agent-codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CapturePane("proj-api:agent-codex"); err != nil {
+		t.Fatal(err)
+	}
+	wantTargets := []string{
+		"display-message -p -t =proj-api:=agent-codex #{pane_current_command}",
+		"capture-pane -p -J -t =proj-api:=agent-codex",
+	}
+	for _, want := range wantTargets {
+		found := false
+		for _, line := range ft.Lines(t) {
+			if line == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("tmux calls = %v, want exact target call %q", ft.Lines(t), want)
+		}
+	}
+}
+
+func TestDottedSessionNameIsCanonicalBeforeCreationAndLookup(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	if err := CreateSession("proj-api-v1.2", t.TempDir(), []string{"shell"}); err != nil {
+		t.Fatal(err)
+	}
+	if !SessionExists("proj-api-v1.2") {
+		t.Fatal("SessionExists(raw dotted name) = false, want canonical lookup")
+	}
+	want := []string{
+		"new-session -d -s proj-api-v1_2 -n shell",
+		"has-session -t =proj-api-v1_2",
+	}
+	log := strings.Join(ft.Lines(t), "\n")
+	for _, prefix := range want {
+		if !strings.Contains(log, prefix) {
+			t.Errorf("tmux calls = %v, want %q", ft.Lines(t), prefix)
+		}
+	}
 }
 
 // TestSessionExistsIsExactNotPrefix guards the High-severity fix: tmux -t

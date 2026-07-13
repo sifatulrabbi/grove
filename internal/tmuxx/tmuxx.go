@@ -1,7 +1,6 @@
-// Package tmuxx wraps the tmux binary via os/exec to create detached
-// sessions with a fixed set of windows. It never attaches or connects the
-// caller's terminal to a session -- callers are responsible for telling the
-// user how to attach themselves.
+// Package tmuxx wraps the tmux binary via os/exec. Workspace preparation uses
+// detached sessions; the explicit open command is the sole caller that
+// connects the user's terminal.
 package tmuxx
 
 import (
@@ -27,6 +26,7 @@ func Available() bool {
 // wrongly succeed when only proj-repo-fix-auth is live), which would make grove
 // operate on the wrong session.
 func SessionExists(name string) bool {
+	name = NormalizeSessionName(name)
 	cmd := exec.Command("tmux", "has-session", "-t", "="+name)
 	return cmd.Run() == nil
 }
@@ -41,6 +41,7 @@ func CreateSession(name, cwd string, windows []string) error {
 	if len(windows) == 0 {
 		windows = []string{"shell"}
 	}
+	name = NormalizeSessionName(name)
 
 	if err := tmux("new-session", "-d", "-s", name, "-n", windows[0], "-c", cwd); err != nil {
 		return err
@@ -59,6 +60,7 @@ func CreateSession(name, cwd string, windows []string) error {
 // ListWindows returns the window names of the given session in tmux's window
 // order. A session with no windows (or a missing session) yields nil.
 func ListWindows(session string) ([]string, error) {
+	session = NormalizeSessionName(session)
 	out, err := tmuxOutput("list-windows", "-t", "="+session, "-F", "#{window_name}")
 	if err != nil {
 		return nil, err
@@ -71,13 +73,13 @@ func ListWindows(session string) ([]string, error) {
 
 // PaneCurrentCommand returns the command currently running in the active pane
 // of target (e.g. "session:window"), via
-// `tmux display-message -p -t =<target> '#{pane_current_command}'`. It is used
+// `tmux display-message -p -t =session:=window '#{pane_current_command}'`. It is used
 // as the double-launch guard: a shell means the pane is idle and ready for a
-// launch; anything else means a program is already running there. The "="
-// exact-match prefix ensures the session part of target is matched exactly, not
-// by tmux's fallback prefix matching.
+// launch; anything else means a program is already running there. Both parts
+// carry tmux's "=" exact-match prefix so neither a prefix-colliding session nor
+// a prefix-colliding window can receive the operation.
 func PaneCurrentCommand(target string) (string, error) {
-	return tmuxOutput("display-message", "-p", "-t", "="+target, "#{pane_current_command}")
+	return tmuxOutput("display-message", "-p", "-t", exactTarget(target), "#{pane_current_command}")
 }
 
 // CapturePane returns the visible text of target's pane (e.g. "session:window")
@@ -87,7 +89,7 @@ func PaneCurrentCommand(target string) (string, error) {
 func CapturePane(target string) (string, error) {
 	// -J joins wrapped lines, so a marker that spans a soft line-wrap in a
 	// narrow pane still matches as one contiguous substring.
-	return tmuxOutput("capture-pane", "-p", "-J", "-t", "="+target)
+	return tmuxOutput("capture-pane", "-p", "-J", "-t", exactTarget(target))
 }
 
 // SendKeysLiteral sends s to target as literal text (`send-keys -l`), so tmux
@@ -95,13 +97,28 @@ func CapturePane(target string) (string, error) {
 // SendEnter to submit the line. The "=" exact-match prefix guards against
 // typing into a prefix-colliding session's window.
 func SendKeysLiteral(target, s string) error {
-	return tmux("send-keys", "-t", "="+target, "-l", s)
+	return tmux("send-keys", "-t", exactTarget(target), "-l", s)
 }
 
 // SendEnter sends a single Enter key press to target (submitting a line
 // previously typed with SendKeysLiteral).
 func SendEnter(target string) error {
-	return tmux("send-keys", "-t", "="+target, "Enter")
+	return tmux("send-keys", "-t", exactTarget(target), "Enter")
+}
+
+// exactTarget converts Grove's human-readable session[:window] spelling to a
+// tmux target that requires exact matches for every named component. A leading
+// "=" on only the complete string is insufficient for windows: tmux applies it
+// to the session component but may still prefix-match the window component.
+func exactTarget(target string) string {
+	target = strings.TrimPrefix(target, "=")
+	session, window, hasWindow := strings.Cut(target, ":")
+	session = NormalizeSessionName(session)
+	if !hasWindow {
+		return "=" + session
+	}
+	window = strings.TrimPrefix(window, "=")
+	return "=" + session + ":=" + window
 }
 
 // KillSession kills the tmux session with exactly the given name. Callers
@@ -109,7 +126,14 @@ func SendEnter(target string) error {
 // prefix is critical: without it, killing "proj-repo-fix" would kill a live
 // "proj-repo-fix-auth" via tmux's prefix matching.
 func KillSession(name string) error {
-	return tmux("kill-session", "-t", "="+name)
+	return tmux("kill-session", "-t", "="+NormalizeSessionName(name))
+}
+
+// NormalizeSessionName mirrors tmux's canonicalization of target delimiters.
+// Doing this before creation keeps Grove's reported name identical to the name
+// later exact-match lookups must use.
+func NormalizeSessionName(name string) string {
+	return strings.NewReplacer(".", "_", ":", "_").Replace(name)
 }
 
 // IsShell reports whether cmd (as reported by pane_current_command) is an

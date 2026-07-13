@@ -1,55 +1,114 @@
 ---
 name: grove
-description: Prepare a new git worktree (and optional tmux session) for the current repo using the grove CLI, optionally writing a handoff note and auto-launching a Claude session inside the tmux session to do the work. Also handles cleanup of finished worktrees via grove worktree --rm. Use when the user asks to prepare/create a new worktree, spin up a workspace for a task or branch, hand off current work to a new worktree, launch an agent on a task in a worktree, or remove/clean up a grove worktree. Always requires the user's explicit confirmation before creating or removing anything.
+description: Create Grove projects, prepare task worktrees and tmux sessions, explicitly launch selected agents, inspect workspace status, publish projects, and safely finish work. Use when the user asks to scaffold a project, prepare or reopen a task workspace, launch an agent in one, inspect Grove-managed work, or clean it up. Require explicit confirmation before creating, force-removing, or publishing.
 ---
 
-# grove — prepare a worktree, hand off, launch
+# Grove workspace workflow
 
-Prepare an isolated worktree + tmux session for a task using the `grove` CLI, optionally write a handoff, and optionally have grove launch a fresh Claude session inside the tmux session that starts the work on its own.
+Grove separates preparation from execution:
 
-**Cardinal rule: this session NEVER moves into the new worktree.** Do not `cd` into it, do not start working there, do not send tmux commands yourself — grove owns the launching. Your job ends at: worktree prepared, handoff written (if wanted), Claude launched (if wanted), attach instructions reported.
-
-## Steps
-
-1. **Preflight**: confirm `grove` is installed (`command -v grove`; if missing: `go install github.com/sifatulrabbi/grove@latest`) and you are inside a git repo. Run `grove worktree --list` — it shows existing worktrees plus their tmux session and whether a Claude is `busy`/`idle` in each, so you can avoid title collisions and see what's already running.
-
-2. **Confirm before creating** (AskUserQuestion or direct question — never skip this gate): the title (slug: letters, digits, `-`, `_`, `.`; no spaces or `/`; not starting with `-` or `.`), whether to prepare the tmux session, whether a handoff note is wanted, and whether grove should auto-launch Claude in the session (`--open-claude`). Suggest a title derived from the task.
-
-3. **Prepare**: run `grove worktree --new <title> --tmux --json` from anywhere in the repo and parse the JSON (`path`, `branch`, `created`, `session`, `session_created`, `handoff_seeded`, `claude_launched`). If no conversational handoff is needed but the user wants Claude launched, prefer the one-shot form instead: `grove worktree --new <title> --open-claude --goal "<one-sentence goal>" --json` — grove seeds `.planning/HANDOFF.md` from its template with that goal and launches Claude immediately; skip steps 4–5.
-
-4. **Handoff (optional)**: write `<path>/.planning/HANDOFF.md` using the template below when the conversation carries meaningful in-flight state. Skip it without fuss when there is nothing worth transferring. Write for a reader with zero context, complete sentences, no hardwrapped lines. Never overwrite a handoff you didn't write this session.
-
-5. **Launch (optional)**: after the handoff exists, re-run `grove worktree --new <title> --open-claude --json`. This is idempotent — worktree and session are reused — and grove launches the configured Claude command in the session's `claude` window with the kickoff message (default: `/goal achieve the goal(s) in @.planning/HANDOFF.md`). grove refuses to type into a window that is already running something, so re-runs are safe. grove also auto-accepts Claude Code's folder-trust prompt for the new worktree so no manual attach is needed (disable with `trust_prompt_wait = 0`). `claude_launched` and `trust_prompt_accepted` in the JSON tell you whether it launched and whether it accepted the trust prompt.
-
-6. **Report and stop**: worktree path, branch, whether a handoff was written/seeded, whether Claude launched, and how to watch: `tmux attach -t <session>` (window `claude`). If Claude was not auto-launched, mention the manual path (open `claude` there; first message: "read .planning/HANDOFF.md and continue"). Then stay in the current directory and resume what you were doing.
-
-## Cleanup (`--rm`)
-
-When the user asks to clean up a finished worktree (typically after its PR merged): confirm which worktree (show `grove worktree --list`), then run `grove worktree --rm <title>`. It removes the worktree, kills its tmux session, and deletes the branch only if merged. Expect to need `--force` for grove-created worktrees — they carry untracked copies (`.env`, `CLAUDE.local.md`, `HANDOFF.md`), and plain `--rm` refuses to delete untracked files. **`--force` destroys uncommitted work and force-deletes an unmerged branch, so before using it: check the worktree has nothing valuable (`git -C <path> status`), state what will be lost, and get the user's explicit confirmation.**
-
-## Handoff template (`<worktree>/.planning/HANDOFF.md`)
-
-```markdown
-# Handoff: <title>
-
-## Goal
-What this worktree is for, in one or two sentences, and what "done" looks like.
-
-## Current state
-What has already been done or decided (in the source worktree/branch or in conversation), and what is verified working vs. merely drafted.
-
-## Next steps
-Ordered, concrete steps to continue. Start with the first thing the next session should actually do.
-
-## Key files & areas
-Files/dirs that matter for this task, with a phrase on why each matters.
-
-## Gotchas & constraints
-Decisions already made (don't relitigate), known pitfalls, things that look wrong but are intentional, commands for verification (test/build/run).
+```sh
+grove work on fix-auth to "fix the redirect loop"
+grove launch codex on fix-auth to "implement the fix"
 ```
 
-Omit sections that would be empty rather than padding them.
+`grove new` and `grove work` **never launch agents**. Agent choice is always explicit with `grove launch`; it is never read from a profile or config default.
 
-## Receiving side
+Stay in the current working directory unless the user asks otherwise. Let Grove create and resolve workspaces rather than manually recreating its Git/tmux operations.
 
-If you are a Claude session starting work inside a worktree that contains `.planning/HANDOFF.md`, read it before doing anything else and treat it as the primary source of in-flight context. Confirm the plan in it with the user, then delete or archive stale handoffs once their content is absorbed into actual work.
+## Core commands
+
+```text
+grove new NAME at PROFILE [with TEMPLATE] [to GOAL]
+grove work [on] TASK [to GOAL] [at PROFILE]
+grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE
+grove status
+grove open NAME [at PROFILE]
+grove finish TASK [--force]
+grove publish [--public | --private]
+grove doctor
+```
+
+## Prepare a new project
+
+Ask for and confirm the project name, profile, optional template, and optional goal. The profile is mandatory; do not omit `at PROFILE` or infer it from `default_profile`.
+
+```sh
+grove new api at work with go
+grove new dashboard at personal with ts to "build the first view"
+```
+
+Built-in templates are `go`, `ts` (Bun), and `py` (uv). Creation initializes Git, applies the template, prepares directories and a detached tmux session, and optionally seeds `.planning/HANDOFF.md`. It stops before agent launch.
+
+## Prepare or reopen task work
+
+Preflight with `grove status`, choose a slug-like task title, and get confirmation before creating a new worktree.
+
+```sh
+grove work on fix-auth to "fix the expired-token redirect loop"
+```
+
+The `on` word is optional, but prefer it in human-facing instructions. `at PROFILE` is optional because an existing repository normally resolves its profile. The command is idempotent and returns the prepared path.
+
+## Launch an agent explicitly
+
+After preparation, launch exactly the agent requested by the user:
+
+```sh
+grove launch codex on fix-auth to "implement the redirect fix"
+grove launch claude-fable on fix-auth to "review the implementation"
+```
+
+Each agent name maps to a separate `agent-<name>` window, so several different agents can work in the same project/task. Grove refuses to type into a busy window. Do not add or suggest agent settings in profiles.
+
+When already inside a discovered Grove workspace, the target may be inferred:
+
+```sh
+grove launch codex to "inspect the current project"
+```
+
+Use `on TARGET at PROFILE` to disambiguate same-named projects. Never type launch commands with raw tmux when `grove launch` can target the workspace safely.
+
+## Inspect and open
+
+Use `grove status` to see projects, worktrees, sessions, and `agent-*` state. Use `grove open NAME [at PROFILE]` to attach/switch to the resolved exact session. Report the path/session and what Grove did.
+
+## Finish safely
+
+Start without force:
+
+```sh
+grove finish fix-auth
+```
+
+If it refuses, inspect the exact worktree with `git -C <path> status`. Before `grove finish fix-auth --force`, explain that uncommitted files and an unmerged branch may be destroyed, then obtain explicit user confirmation. Never infer consent from a general cleanup request.
+
+Grove cleanup is limited to the exact owned task session. **Never run `tmux kill-server`. Never kill sessions by wildcard, prefix, loop, or broad/pattern cleanup.** If exact ownership cannot be established, stop and ask.
+
+## Publish safely
+
+`grove publish` may create an initial commit, create a GitHub repository, set `origin`, and push. Before running it:
+
+1. Confirm the user wants the external GitHub change.
+2. Confirm the resolved owner and `private`/`public` visibility.
+3. Check what would enter an automatic initial commit when the repo has no commits.
+
+Then run `grove publish`, optionally with the explicitly approved `--public` or `--private` override. Do not publish when `origin` already exists; Grove intentionally refuses that case.
+
+## Doctor and compatibility
+
+`grove doctor` is read-only. It may identify missing tools, config problems, stale worktree registrations, or orphan exact session names, but it never fixes or removes them.
+
+Prefer the v2 commands above. `grove worktree --new/--list/--rm`, `grove new NAME --work[=company]`, and legacy Claude configuration remain only for compatibility. Legacy `--open-claude` behavior must not be treated as a default-agent mechanism for v2.
+
+## Handoff guidance
+
+Use `to GOAL` for a concise new handoff. If richer context is genuinely needed, write `<workspace>/.planning/HANDOFF.md` without overwriting an existing handoff, covering:
+
+- the goal and definition of done;
+- verified current state;
+- ordered next steps;
+- relevant files and constraints;
+- validation commands and known pitfalls.
+
+An agent starting in a workspace with `.planning/HANDOFF.md` should read it before changing code.

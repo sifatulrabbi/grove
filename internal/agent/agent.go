@@ -1,0 +1,124 @@
+// Package agent launches explicitly selected agent commands inside exact
+// Grove tmux sessions. It contains no profile or default-agent behavior: the
+// caller supplies the agent on every invocation.
+package agent
+
+import (
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
+)
+
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// Options describes one explicit agent launch.
+type Options struct {
+	Agent      string
+	Message    string
+	Session    string
+	WorkingDir string
+	Err        io.Writer
+}
+
+// Result reports the exact tmux destination that received the launch line.
+type Result struct {
+	Agent         string `json:"agent"`
+	Session       string `json:"session"`
+	Window        string `json:"window"`
+	WindowCreated bool   `json:"window_created"`
+	Submitted     bool   `json:"submitted"`
+}
+
+// ValidateName restricts agent names to a single shell-safe token that is also
+// a valid, predictable tmux window suffix. Shell aliases such as
+// "claude-fable" remain supported because resolution happens in the target
+// window's interactive shell.
+func ValidateName(name string) error {
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("invalid agent name %q: use letters, digits, and . _ - only", name)
+	}
+	return nil
+}
+
+// WindowName returns the dedicated window used by one agent command.
+func WindowName(name string) string { return "agent-" + name }
+
+// Launch creates or reuses the selected agent's dedicated window and submits
+// one safely quoted command line. It refuses to type over a busy pane.
+func Launch(opts Options) (Result, error) {
+	if err := ValidateName(opts.Agent); err != nil {
+		return Result{}, err
+	}
+	if strings.TrimSpace(opts.Message) == "" {
+		return Result{}, fmt.Errorf("launch message must not be empty")
+	}
+	if opts.Session == "" {
+		return Result{}, fmt.Errorf("launch session must not be empty")
+	}
+	if opts.WorkingDir == "" {
+		return Result{}, fmt.Errorf("launch working directory must not be empty")
+	}
+	if !tmuxx.Available() {
+		return Result{}, fmt.Errorf("tmux is required to launch an agent")
+	}
+	if !tmuxx.SessionExists(opts.Session) {
+		return Result{}, fmt.Errorf("tmux session %q does not exist", opts.Session)
+	}
+
+	errOut := opts.Err
+	if errOut == nil {
+		errOut = io.Discard
+	}
+	window := WindowName(opts.Agent)
+	windows, err := tmuxx.ListWindows(opts.Session)
+	if err != nil {
+		return Result{}, err
+	}
+	created := !contains(windows, window)
+	if created {
+		if err := tmuxx.CreateWindow(opts.Session, window, opts.WorkingDir); err != nil {
+			return Result{}, err
+		}
+	}
+
+	target := opts.Session + ":" + window
+	paneCommand, err := tmuxx.PaneCurrentCommand(target)
+	if err != nil {
+		return Result{}, err
+	}
+	if !tmuxx.IsShell(paneCommand) {
+		return Result{}, fmt.Errorf("agent %q is already busy in %s (pane command %q)", opts.Agent, target, paneCommand)
+	}
+
+	line := buildLaunchLine(opts.Agent, opts.Message)
+	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
+		return Result{}, err
+	}
+	if err := tmuxx.SendEnter(target); err != nil {
+		return Result{}, err
+	}
+	fmt.Fprintf(errOut, "launched %s in %s\n", opts.Agent, target)
+	return Result{
+		Agent: opts.Agent, Session: opts.Session, Window: window,
+		WindowCreated: created, Submitted: true,
+	}, nil
+}
+
+func buildLaunchLine(name, message string) string {
+	quotedMessage := tmuxx.ShellSingleQuote(message)
+	quotedName := tmuxx.ShellSingleQuote(name)
+	return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s %s; else printf 'grove: agent %%s not found\\n' %s; fi",
+		name, name, quotedMessage, quotedName)
+}
+
+func contains(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
+}

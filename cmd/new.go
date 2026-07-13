@@ -1,49 +1,64 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/sifatulrabbi/grove/internal/config"
 	"github.com/sifatulrabbi/grove/internal/gitx"
+	"github.com/sifatulrabbi/grove/internal/scaffold"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
+	"github.com/sifatulrabbi/grove/internal/workflow"
 	"github.com/spf13/cobra"
 )
 
-// workSentinel is the value cobra assigns when --work is given without an
-// explicit "=company", signalling a fallback to the configured default_company.
-// It must be printable: cobra renders NoOptDefVal verbatim in --help.
 const workSentinel = "default"
 
-// newNewCmd builds a fresh "new" subcommand. See newRootCmd for why this is
-// a constructor rather than a package-level *cobra.Command.
 func newNewCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "new <name> [--work[=<company>]]",
-		Short: "Create a new project repository",
-		Long: "Create a new project directory, run git init, and add an empty README.md.\n\n" +
-			"By default the project is created under projects_dir (~/projects).\n" +
-			"With --work it is created under work_dir/<company>/repos. --work with no\n" +
-			"value uses default_company from config.\n\n" +
-			"The created path is printed to stdout so it can be composed, e.g.\n" +
-			"  cd \"$(grove new my-app)\"",
-		Args: cobra.ExactArgs(1),
+		Use:   "new NAME at PROFILE [with TEMPLATE] [to GOAL]",
+		Short: "Create and prepare a new project workspace",
+		Long: "Create a project repository and, when using the sentence-style grammar,\n" +
+			"apply a template and prepare its detached tmux workspace. Agent launching is\n" +
+			"always a separate grove launch command.\n\n" +
+			"The legacy --work[=<company>] spelling remains scaffold-only for compatibility.",
+		Args: cobra.MinimumNArgs(1),
 		RunE: runNew,
 	}
-	c.Flags().String("work", "", "create under work_dir/<company>/repos (defaults to default_company)")
-	// Enable `--work` without a value; the sentinel means "use default_company".
+	c.Flags().String("work", "", "legacy: create under work_dir/<company>/repos")
 	c.Flags().Lookup("work").NoOptDefVal = workSentinel
+	c.Flags().Bool("json", false, "emit machine-readable JSON on stdout")
 	return c
 }
 
 func runNew(cmd *cobra.Command, args []string) error {
-	name := args[0]
+	useJSON, _ := cmd.Flags().GetBool("json")
+	workGiven := cmd.Flags().Changed("work")
 
+	// The explicit legacy --work spelling retains its original scaffold-only
+	// behavior. The v2 grammar always requires `at PROFILE`, so project
+	// placement is visible in every new-project invocation.
+	if workGiven {
+		if len(args) != 1 {
+			return fmt.Errorf("--work cannot be combined with at, with, or to")
+		}
+		if useJSON {
+			return fmt.Errorf("--json cannot be combined with the legacy --work spelling")
+		}
+		return runLegacyNew(args[0], cmd)
+	}
+	return runPreparedNew(args[0], args[1:], useJSON)
+}
+
+func runLegacyNew(name string, cmd *cobra.Command) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-
 	base := cfg.ProjectsDir
 	if cmd.Flags().Changed("work") {
 		company, _ := cmd.Flags().GetString("work")
@@ -55,9 +70,123 @@ func runNew(cmd *cobra.Command, args []string) error {
 		}
 		base = filepath.Join(cfg.WorkDir, company, "repos")
 	}
-
 	target := filepath.Join(base, name)
+	if err := createProjectRepository(target); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "created project at %s\n", target)
+	fmt.Fprintln(os.Stdout, target)
+	return nil
+}
 
+type preparedNewResult struct {
+	Path           string   `json:"path"`
+	Profile        string   `json:"profile"`
+	Template       *string  `json:"template"`
+	StepsRun       int      `json:"steps_run"`
+	HandoffSeeded  bool     `json:"handoff_seeded"`
+	Session        *string  `json:"session"`
+	SessionCreated bool     `json:"session_created"`
+	WindowsStarted []string `json:"windows_started"`
+}
+
+func runPreparedNew(name string, tail []string, useJSON bool) error {
+	if err := gitx.ValidateSlug(name); err != nil {
+		return err
+	}
+	values, err := parseKeywordArgs("new", tail,
+		keywordSpec{Name: "at", ValueName: "profile"},
+		keywordSpec{Name: "with", ValueName: "template"},
+		keywordSpec{Name: "to", ValueName: "goal"},
+	)
+	if err != nil {
+		return err
+	}
+	profileName, given := values["at"]
+	if !given || profileName == "" {
+		return fmt.Errorf(`new: "at PROFILE" is required`)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	profile, ok := cfg.Profiles[profileName]
+	if !ok {
+		return fmt.Errorf("unknown profile %q", profileName)
+	}
+
+	var templateName *string
+	template := config.Template{}
+	if selected, given := values["with"]; given {
+		configured, ok := cfg.Templates[selected]
+		if !ok {
+			return fmt.Errorf("unknown template %q", selected)
+		}
+		template = configured
+		templateName = &selected
+	}
+
+	target := filepath.Join(profile.Root, name)
+	if err := createProjectRepository(target); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "created project at %s\n", target)
+
+	scaffoldResult, err := scaffold.Run(template, name, target, os.Stderr)
+	if err != nil {
+		return err
+	}
+	for _, dir := range profile.CreateDirs {
+		if err := os.MkdirAll(filepath.Join(target, dir), 0o755); err != nil {
+			return fmt.Errorf("cannot create %s: %v", dir, err)
+		}
+	}
+
+	engine := workflow.NewEngine(os.Stderr)
+	handoffSeeded := false
+	if goal, given := values["to"]; given {
+		handoffSeeded, err = engine.SeedHandoff(target, goal)
+		if err != nil {
+			return err
+		}
+	}
+
+	sessionResult, err := workflow.PrepareSession(workflow.SessionOptions{
+		Name:       tmuxx.NormalizeSessionName(profile.SessionPrefix + name),
+		WorkingDir: target,
+		Windows:    profile.TmuxWindows,
+		Err:        os.Stderr,
+	})
+	if err != nil {
+		return err
+	}
+	var session *string
+	if sessionResult.Name != "" {
+		s := sessionResult.Name
+		session = &s
+	}
+	windowsStarted := []string{}
+	if session != nil && len(template.Windows) > 0 {
+		windowsStarted, err = startTemplateWindows(*session, name, target, template.Windows)
+		if err != nil {
+			return err
+		}
+	}
+
+	result := preparedNewResult{
+		Path: target, Profile: profileName, Template: templateName,
+		StepsRun: len(scaffoldResult.Steps), HandoffSeeded: handoffSeeded,
+		Session: session, SessionCreated: sessionResult.Created,
+		WindowsStarted: windowsStarted,
+	}
+	if useJSON {
+		return json.NewEncoder(os.Stdout).Encode(&result)
+	}
+	fmt.Fprintln(os.Stdout, target)
+	return nil
+}
+
+func createProjectRepository(target string) error {
 	if info, err := os.Stat(target); err == nil {
 		if !info.IsDir() {
 			return fmt.Errorf("%s exists and is not a directory", target)
@@ -72,21 +201,69 @@ func runNew(cmd *cobra.Command, args []string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return fmt.Errorf("cannot create %s: %v", target, err)
 	}
-
 	if err := gitx.Init(target); err != nil {
 		return err
 	}
-
-	readme := filepath.Join(target, "README.md")
-	if err := os.WriteFile(readme, []byte{}, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(target, "README.md"), []byte{}, 0o644); err != nil {
 		return fmt.Errorf("cannot create README.md: %v", err)
 	}
-
-	fmt.Fprintf(os.Stderr, "created project at %s\n", target)
-	fmt.Fprintln(os.Stdout, target)
 	return nil
+}
+
+func startTemplateWindows(session, projectName, projectPath string, commands map[string][]string) ([]string, error) {
+	windows, err := tmuxx.ListWindows(session)
+	if err != nil {
+		return nil, err
+	}
+	available := make(map[string]bool, len(windows))
+	for _, window := range windows {
+		available[window] = true
+	}
+	names := make([]string, 0, len(commands))
+	for name := range commands {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	started := make([]string, 0, len(names))
+	for _, window := range names {
+		if !available[window] {
+			fmt.Fprintf(os.Stderr, "template window %q is not present in session %s; skipping\n", window, session)
+			continue
+		}
+		target := session + ":" + window
+		paneCommand, err := tmuxx.PaneCurrentCommand(target)
+		if err != nil {
+			return nil, err
+		}
+		if !tmuxx.IsShell(paneCommand) {
+			fmt.Fprintf(os.Stderr, "template window %s is busy (pane command %q); skipping\n", target, paneCommand)
+			continue
+		}
+		argv := substituteProjectArgs(commands[window], projectName, projectPath)
+		quoted := make([]string, len(argv))
+		for i, token := range argv {
+			quoted[i] = tmuxx.ShellSingleQuote(token)
+		}
+		if err := tmuxx.SendKeysLiteral(target, strings.Join(quoted, " ")); err != nil {
+			return nil, err
+		}
+		if err := tmuxx.SendEnter(target); err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(os.Stderr, "started template command in %s\n", target)
+		started = append(started, window)
+	}
+	return started, nil
+}
+
+func substituteProjectArgs(argv []string, name, path string) []string {
+	result := make([]string, len(argv))
+	for i, token := range argv {
+		token = strings.ReplaceAll(token, "{name}", name)
+		result[i] = strings.ReplaceAll(token, "{path}", path)
+	}
+	return result
 }

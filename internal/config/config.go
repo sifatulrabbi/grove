@@ -47,12 +47,23 @@ type Config struct {
 	// window for Claude Code's folder-trust prompt and auto-accepts it. 0 (or
 	// negative) disables the watcher entirely.
 	TrustPromptWait int `toml:"trust_prompt_wait"`
+
+	// V2 workspace configuration. These fields are additive: the flat fields
+	// above remain the compatibility API for the legacy command surface.
+	DefaultProfile string              `toml:"default_profile"`
+	Defaults       ProfileDefaults     `toml:"defaults"`
+	Profiles       map[string]Profile  `toml:"profiles"`
+	Templates      map[string]Template `toml:"templates"`
+
+	// UndecodedKeys records TOML keys unknown to grove. Loading remains lenient
+	// for compatibility; doctor can use this list to surface likely typos.
+	UndecodedKeys []string `toml:"-"`
 }
 
 // Defaults returns the built-in configuration used when no config file exists
 // or when a given key is omitted from the file.
 func Defaults() Config {
-	return Config{
+	cfg := Config{
 		ProjectsDir:     "~/projects",
 		WorkDir:         "~/work",
 		DefaultCompany:  "sequesto",
@@ -67,6 +78,8 @@ func Defaults() Config {
 		KickoffMessage:  "/goal achieve the goal(s) in @.planning/HANDOFF.md",
 		TrustPromptWait: 15,
 	}
+	setBuiltinV2(&cfg)
+	return cfg
 }
 
 // DefaultPath returns the path grove reads its config from. It honours
@@ -109,9 +122,18 @@ func LoadFrom(path string) (Config, error) {
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return expand(cfg), fmt.Errorf("invalid config %s: %v", path, err)
 	}
+
+	var raw rawConfig
+	metadata, err := toml.Decode(string(data), &raw)
+	if err != nil {
+		return expand(cfg), fmt.Errorf("invalid config %s: %v", path, err)
+	}
 	cfg = expand(cfg)
 	if err := normalizeClaude(&cfg); err != nil {
 		return cfg, err
+	}
+	if err := applyV2(&cfg, raw, metadata); err != nil {
+		return cfg, fmt.Errorf("invalid config %s: %v", path, err)
 	}
 	return cfg, nil
 }
@@ -141,6 +163,10 @@ func normalizeClaude(cfg *Config) error {
 func expand(cfg Config) Config {
 	cfg.ProjectsDir = ExpandTilde(cfg.ProjectsDir)
 	cfg.WorkDir = ExpandTilde(cfg.WorkDir)
+	for name, profile := range cfg.Profiles {
+		profile.Root = ExpandTilde(profile.Root)
+		cfg.Profiles[name] = profile
+	}
 	return cfg
 }
 
