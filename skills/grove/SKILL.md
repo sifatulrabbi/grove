@@ -19,14 +19,16 @@ Stay in the current working directory unless the user asks otherwise. Let Grove 
 ## Core commands
 
 ```text
-grove new NAME at PROFILE [with TEMPLATE] [to GOAL]
-grove work [on] TASK [to GOAL] [at PROFILE]
-grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE
-grove status
+grove new NAME at PROFILE [with TEMPLATE] [to GOAL] [--json]
+grove work [on] TASK [to GOAL] [at PROFILE] [--json]
+grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE [--json]
+grove status [--json]
 grove open NAME [at PROFILE]
-grove finish TASK [--force]
-grove publish [--public | --private]
-grove doctor
+grove finish TASK [--force] [--json]
+grove publish [--public | --private] [--json]
+grove doctor [--json]
+grove usage
+grove skill install
 ```
 
 ## Prepare a new project
@@ -38,7 +40,7 @@ grove new api at work with go
 grove new dashboard at personal with ts to "build the first view"
 ```
 
-Built-in templates are `go`, `ts` (Bun), and `py` (uv). Creation initializes Git, applies the template, prepares directories and a detached tmux session, and optionally seeds `.planning/HANDOFF.md`. It stops before agent launch.
+Built-in templates are `go`, `ts` (Bun), and `py` (uv). Creation initializes Git, applies the template's direct argv setup steps, prepares configured directories and a detached tmux session, and optionally seeds `.planning/HANDOFF.md`. Configured template window commands start only in idle panes; missing tmux does not prevent project creation. It stops before agent launch. Add `--json` when a structured result is needed.
 
 ## Prepare or reopen task work
 
@@ -49,6 +51,8 @@ grove work on fix-auth to "fix the expired-token redirect loop"
 ```
 
 The `on` word is optional, but prefer it in human-facing instructions. `at PROFILE` is optional because an existing repository normally resolves its profile. The command is idempotent and returns the prepared path.
+
+The task worktree is created under `<main-repo>/.worktrees/`, on the configured branch prefix. Configured local files are copied without overwriting existing destination files, configured directories are created, and `.worktrees/` is added to the repository-local Git exclude. Add `--json` for structured output.
 
 ## Launch an agent explicitly
 
@@ -69,9 +73,13 @@ grove launch codex to "inspect the current project"
 
 Use `on TARGET at PROFILE` to disambiguate same-named projects. Never type launch commands with raw tmux when `grove launch` can target the workspace safely.
 
+`grove launch` also accepts `--json`. The target is resolved from a current-repository task first, then a project in the configured profile fleet; `at PROFILE` applies to project matching and requires an explicit `on TARGET`.
+
 ## Inspect and open
 
-Use `grove status` to see projects, worktrees, sessions, and `agent-*` state. Use `grove open NAME [at PROFILE]` to attach/switch to the resolved exact session. Report the path/session and what Grove did.
+Use `grove status` to see projects, worktrees, sessions, and `agent-*` state. Use `grove open NAME [at PROFILE]` to attach/switch to the resolved exact session. Report the path/session and what Grove did. `grove status` accepts `--json`; `grove open` does not.
+
+`grove usage` prints the embedded complete guide from any directory. `grove skill install` installs that same embedded skill to `~/.claude/skills/grove/SKILL.md` and `~/.agents/skills/grove/SKILL.md`; matching files are left untouched and outdated files are updated.
 
 ## Finish safely
 
@@ -97,7 +105,7 @@ Then run `grove publish`, optionally with the explicitly approved `--public` or 
 
 ## Doctor and compatibility
 
-`grove doctor` is read-only. It may identify missing tools, config problems, stale worktree registrations, or orphan exact session names, but it never fixes or removes them.
+`grove doctor` is read-only. It may identify missing tools, config problems, stale worktree registrations, orphan exact session names, and installed-skill issues, but it never fixes, prunes, installs, or kills anything. Use `--json` for a structured report.
 
 Prefer the v2 commands above. `grove worktree --new/--list/--rm`, `grove new NAME --work[=company]`, and legacy Claude configuration remain only for compatibility. Legacy `--open-claude` behavior must not be treated as a default-agent mechanism for v2.
 
