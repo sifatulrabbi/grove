@@ -81,7 +81,7 @@ There is no default agent and no agent setting in profiles or templates.
 
 ### `grove status [--json]`
 
-Show projects and managed worktrees across configured profile roots, including live sessions and discovered `agent-*` windows. The plain format is tab-separated; `--json` returns structured fleet rows.
+Show projects and managed worktrees across configured profile roots, including live sessions and discovered `agent-*` windows. The plain format is tab-separated and begins with these columns: `PROFILE`, `REPOSITORY`, `TASK`, `BRANCH`, `PATH`, `SESSION`, and `AGENTS`. `--json` returns structured fleet rows.
 
 Scanning is bounded to direct repository children of profile roots plus the current repository. Grove does not use a daemon or state database.
 

@@ -42,6 +42,7 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(rows)
 	}
+	fmt.Fprintln(os.Stdout, "PROFILE\tREPOSITORY\tTASK\tBRANCH\tPATH\tSESSION\tAGENTS")
 	for _, row := range rows {
 		title, branch, session := "-", "-", "-"
 		if row.Title != nil {

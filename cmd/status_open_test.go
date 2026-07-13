@@ -61,6 +61,25 @@ func TestStatusJSONIncludesInactiveProject(t *testing.T) {
 	}
 }
 
+func TestStatusPlainOutputIncludesColumnHeaders(t *testing.T) {
+	testutil.RequireGit(t)
+	home := fakeHome(t)
+	repo := filepath.Join(home, "projects", "api")
+	testutil.InitGitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+
+	stdout, _, err := runStatusOpenCommand(t, newStatusCmd(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "PROFILE\tREPOSITORY\tTASK\tBRANCH\tPATH\tSESSION\tAGENTS\n" +
+		"personal\tapi\t-\t-\t" + repo + "\t-\t-\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+}
+
 func TestOpenCreatesMissingSessionThenAttachesExactly(t *testing.T) {
 	testutil.RequireGit(t)
 	home := fakeHome(t)
