@@ -23,8 +23,9 @@ type SessionOptions struct {
 // SessionResult reports whether session preparation was skipped, reused, or
 // created. An empty Name means tmux was unavailable and setup was skipped.
 type SessionResult struct {
-	Name    string
-	Created bool
+	Name           string
+	Created        bool
+	WindowsCreated []string
 }
 
 // PrepareSession creates or reuses a detached tmux session and never attaches
@@ -48,17 +49,42 @@ func PrepareSession(opts SessionOptions) (SessionResult, error) {
 	}
 	session = tmuxx.NormalizeSessionName(session)
 	created := false
+	desiredWindows := opts.Windows
+	if len(desiredWindows) == 0 {
+		desiredWindows = []string{"shell"}
+	}
+	windowsCreated := []string{}
 	if tmuxx.SessionExists(session) {
 		fmt.Fprintf(errOut, "tmux session %s already exists\n", session)
+		existing, err := tmuxx.ListWindows(session)
+		if err != nil {
+			return SessionResult{}, err
+		}
+		present := make(map[string]struct{}, len(existing))
+		for _, window := range existing {
+			present[window] = struct{}{}
+		}
+		for _, window := range desiredWindows {
+			if _, ok := present[window]; ok {
+				continue
+			}
+			if err := tmuxx.CreateWindow(session, window, opts.WorkingDir); err != nil {
+				return SessionResult{Name: session, WindowsCreated: windowsCreated}, fmt.Errorf("adding tmux window %s to %s: %v", window, session, err)
+			}
+			present[window] = struct{}{}
+			windowsCreated = append(windowsCreated, window)
+			fmt.Fprintf(errOut, "created tmux window %s:%s\n", session, window)
+		}
 	} else {
-		if err := tmuxx.CreateSession(session, opts.WorkingDir, opts.Windows); err != nil {
+		if err := tmuxx.CreateSession(session, opts.WorkingDir, desiredWindows); err != nil {
 			return SessionResult{}, err
 		}
 		fmt.Fprintf(errOut, "created tmux session %s\n", session)
 		created = true
+		windowsCreated = append(windowsCreated, desiredWindows...)
 	}
 	styleAttachHint(errOut, session)
-	return SessionResult{Name: session, Created: created}, nil
+	return SessionResult{Name: session, Created: created, WindowsCreated: windowsCreated}, nil
 }
 
 func styleAttachHint(errOut io.Writer, session string) {

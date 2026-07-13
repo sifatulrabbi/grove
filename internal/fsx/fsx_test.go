@@ -88,6 +88,21 @@ func TestCopyMatching(t *testing.T) {
 	}
 }
 
+func TestListMatchingIsReadOnlyAndUsesCopyRules(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, ".env.local"), "secret")
+	writeFile(t, filepath.Join(src, "nested", ".env"), "nested")
+	writeFile(t, filepath.Join(src, "node_modules", ".env"), "skip")
+	got, err := ListMatching(src, []string{".env", ".env.*"}, []string{"node_modules"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".env.local", filepath.Join("nested", ".env")}
+	if !equalStr(got, want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+}
+
 func TestCopyMatchingNeverOverwrites(t *testing.T) {
 	src := t.TempDir()
 	dst := t.TempDir()

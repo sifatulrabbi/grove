@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -15,23 +16,34 @@ func newWorkCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "work [on] TASK [to GOAL] [at PROFILE]",
 		Short: "Prepare or reopen a task worktree",
-		Long: "Create or reuse the task worktree and its detached tmux session.\n" +
+		Long: "Create or reuse the conventional task branch, or fetch and adopt an exact\n" +
+			"existing branch with --branch. Explicit branches are never created when missing.\n" +
+			"Use --dry-run to inspect resolved changes without mutating Git, files, or tmux.\n" +
 			"This command never launches an agent; use grove launch separately.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: runWork,
 	}
 	c.Flags().Bool("json", false, "emit machine-readable JSON on stdout")
+	c.Flags().String("branch", "", "adopt an existing local or upstream branch")
+	c.Flags().Bool("force-new-branch", false, "create the conventional branch despite same-leaf candidates")
+	c.Flags().Bool("dry-run", false, "show the planned workspace changes without applying them")
 	return c
 }
 
 type workResult struct {
-	Path           string  `json:"path"`
-	Branch         string  `json:"branch"`
-	Created        bool    `json:"created"`
-	Session        *string `json:"session"`
-	SessionCreated bool    `json:"session_created"`
-	HandoffSeeded  bool    `json:"handoff_seeded"`
-	Profile        string  `json:"profile"`
+	Path              string                     `json:"path"`
+	Branch            string                     `json:"branch"`
+	BranchDisposition workflow.BranchDisposition `json:"branch_disposition"`
+	SourceRef         string                     `json:"source_ref,omitempty"`
+	Commit            string                     `json:"commit,omitempty"`
+	Fetched           bool                       `json:"fetched"`
+	FastForwarded     bool                       `json:"fast_forwarded"`
+	Created           bool                       `json:"created"`
+	Session           *string                    `json:"session"`
+	SessionCreated    bool                       `json:"session_created"`
+	WindowsCreated    []string                   `json:"windows_created"`
+	HandoffSeeded     bool                       `json:"handoff_seeded"`
+	Profile           string                     `json:"profile"`
 }
 
 func runWork(cmd *cobra.Command, args []string) error {
@@ -65,16 +77,42 @@ func runWork(cmd *cobra.Command, args []string) error {
 	}
 
 	goal, goalGiven := values["to"]
-	prepared, err := workflow.NewEngine(os.Stderr).CreateWorktree(profileWorktreeSettings(profile), workflow.CreateWorktreeOptions{
+	branch, _ := cmd.Flags().GetString("branch")
+	forceNewBranch, _ := cmd.Flags().GetBool("force-new-branch")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if branch != "" && forceNewBranch {
+		return fmt.Errorf("--branch and --force-new-branch are mutually exclusive")
+	}
+	options := workflow.CreateWorktreeOptions{
 		Title: task, UseTmux: true, GoalGiven: goalGiven, Goal: goal,
-	})
+		Branch: branch, GuardCollisions: true, ForceNewBranch: forceNewBranch,
+	}
+	engine := workflow.NewEngine(os.Stderr)
+	if dryRun {
+		plan, err := engine.PlanWorktree(profileWorktreeSettings(profile), options)
+		if err != nil {
+			emitWorkErrorJSON(cmd, err)
+			return err
+		}
+		useJSON, _ := cmd.Flags().GetBool("json")
+		if useJSON {
+			return json.NewEncoder(os.Stdout).Encode(&plan)
+		}
+		writeWorkPlan(plan)
+		return nil
+	}
+	prepared, err := engine.CreateWorktree(profileWorktreeSettings(profile), options)
 	if err != nil {
+		emitWorkErrorJSON(cmd, err)
 		return err
 	}
 	result := workResult{
 		Path: prepared.Path, Branch: prepared.Branch, Created: prepared.Created,
+		BranchDisposition: prepared.Disposition, SourceRef: prepared.SourceRef,
+		Commit: prepared.Commit, Fetched: prepared.Fetched, FastForwarded: prepared.FastForwarded,
 		Session: prepared.Session, SessionCreated: prepared.SessionCreated,
-		HandoffSeeded: prepared.HandoffSeeded, Profile: profile.Name,
+		WindowsCreated: prepared.WindowsCreated,
+		HandoffSeeded:  prepared.HandoffSeeded, Profile: profile.Name,
 	}
 	useJSON, _ := cmd.Flags().GetBool("json")
 	if useJSON {
@@ -82,6 +120,28 @@ func runWork(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintln(os.Stdout, result.Path)
 	return nil
+}
+
+func emitWorkErrorJSON(cmd *cobra.Command, err error) {
+	useJSON, _ := cmd.Flags().GetBool("json")
+	var actionable *workflow.ActionableError
+	if useJSON && errors.As(err, &actionable) {
+		_ = json.NewEncoder(os.Stdout).Encode(actionable)
+	}
+}
+
+func writeWorkPlan(plan workflow.WorktreePlan) {
+	fmt.Fprintf(os.Stdout, "action: %s\npath: %s\nbranch: %s (%s)\n", plan.Action, plan.Path, plan.Branch, plan.BranchDisposition)
+	if plan.SourceRef != "" {
+		fmt.Fprintf(os.Stdout, "upstream: %s\n", plan.SourceRef)
+	}
+	if plan.Commit != "" {
+		fmt.Fprintf(os.Stdout, "commit: %s\n", plan.Commit)
+	}
+	fmt.Fprintf(os.Stdout, "fetch: %t\nfast-forward: %t\n", plan.WouldFetch, plan.WouldFastForward)
+	fmt.Fprintf(os.Stdout, "copy files: %v\ncreate dirs: %v\n", plan.CopyFiles, plan.CreateDirs)
+	fmt.Fprintf(os.Stdout, "session: %s\nwindows: %v\n", plan.Session, plan.Windows)
+	fmt.Fprintf(os.Stdout, "seed handoff: %t\n", plan.HandoffSeeded)
 }
 
 func parseWorkArgs(args []string) (task string, tail []string, err error) {

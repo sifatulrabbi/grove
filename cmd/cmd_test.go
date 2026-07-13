@@ -1543,7 +1543,7 @@ func TestWorktreeRemoveCleanFullTeardown(t *testing.T) {
 	}
 
 	obj := decodeJSONObject(t, stdout)
-	wantKeys := []string{"path", "removed", "session_killed", "branch_deleted"}
+	wantKeys := []string{"path", "removed", "session_killed", "branch", "branch_disposition", "branch_deleted"}
 	if len(obj) != len(wantKeys) {
 		t.Fatalf("object = %v, want exactly the keys %v", obj, wantKeys)
 	}
@@ -1741,10 +1741,9 @@ func TestWorktreeRemoveMutualExclusion(t *testing.T) {
 	}
 }
 
-// TestWorktreeRemoveDeletesActualNotConventionBranch guards LOW-2: --rm must
-// delete the branch the worktree is ACTUALLY on (from git's record), not the
-// convention name branch_prefix+title, in case the user re-branched it.
-func TestWorktreeRemoveDeletesActualNotConventionBranch(t *testing.T) {
+// A user who re-branches a Grove-created worktree has changed its ownership
+// boundary. Cleanup removes the worktree but must not delete the new branch.
+func TestWorktreeRemoveKeepsRebranchedWorktreeBranch(t *testing.T) {
 	_, repo := cleanFixtureRepo(t)
 	testutil.NewFakeTmux(t)
 	t.Chdir(repo)
@@ -1754,7 +1753,7 @@ func TestWorktreeRemoveDeletesActualNotConventionBranch(t *testing.T) {
 	}
 	wt := filepath.Join(repo, ".worktrees", "repo-feature")
 	// Rename the worktree's branch away from the convention name, and add a
-	// commit so it is unmerged (exercising -D under --force on the ACTUAL branch).
+	// commit so --force proves it still cannot override branch ownership.
 	testutil.RunGit(t, wt, "branch", "-m", "sifatul/renamed")
 	if err := os.WriteFile(filepath.Join(wt, "f.txt"), []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1766,11 +1765,11 @@ func TestWorktreeRemoveDeletesActualNotConventionBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grove worktree --rm --force error = %v (stderr=%s)", err, stderr)
 	}
-	if obj := decodeJSONObject(t, stdout); obj["branch_deleted"] != true {
-		t.Errorf("branch_deleted = %v, want true (the ACTUAL branch sifatul/renamed is deleted)", obj["branch_deleted"])
+	if obj := decodeJSONObject(t, stdout); obj["branch_deleted"] != false {
+		t.Errorf("branch_deleted = %v, want false (re-branched branch is kept)", obj["branch_deleted"])
 	}
-	if ok, _ := branchExists(t, repo, "sifatul/renamed"); ok {
-		t.Error("sifatul/renamed (the actual branch) should have been deleted")
+	if ok, _ := branchExists(t, repo, "sifatul/renamed"); !ok {
+		t.Error("sifatul/renamed should be kept because Grove did not create that branch")
 	}
 	// The convention branch never existed after the rename; nothing spurious.
 	if ok, _ := branchExists(t, repo, "sifatul/feature"); ok {

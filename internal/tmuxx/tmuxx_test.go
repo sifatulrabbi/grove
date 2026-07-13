@@ -85,6 +85,26 @@ func TestCreateSessionFourWindows(t *testing.T) {
 	assertLines(t, ft.Lines(t), want)
 }
 
+func TestCreateWindowTargetsExistingSessionExactly(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	cwd := filepath.Join(t.TempDir(), "wt")
+	if err := CreateSession("proj-repo", cwd, []string{"zsh"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateWindow("proj-repo", "edit", cwd); err != nil {
+		t.Fatal(err)
+	}
+	assertLines(t, ft.Lines(t), []string{
+		"new-session -d -s proj-repo -n zsh -c " + cwd,
+		"new-window -t =proj-repo -n edit -c " + cwd,
+	})
+	windows, err := ListWindows("proj-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLines(t, windows, []string{"zsh", "edit"})
+}
+
 func TestCreateSessionPropagatesError(t *testing.T) {
 	ft := testutil.NewFakeTmux(t)
 	ft.Fail(t, 1)
