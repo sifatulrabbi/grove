@@ -25,6 +25,7 @@ func newRootCmd() *cobra.Command {
 			"  grove work on TASK          prepare a task worktree and tmux session\n" +
 			"  grove launch AGENT ...      explicitly launch an agent in a workspace\n" +
 			"  grove status                show the project and worktree fleet\n" +
+			"  grove usage                 show the complete usage guide\n" +
 			"  grove skill install         install grove's agent skill",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -37,6 +38,7 @@ func newRootCmd() *cobra.Command {
 	c.AddCommand(newFinishCmd())
 	c.AddCommand(newPublishCmd())
 	c.AddCommand(newDoctorCmd())
+	c.AddCommand(newUsageCmd())
 	c.AddCommand(newWorktreeCmd())
 	c.AddCommand(newSkillCmd())
 	return c

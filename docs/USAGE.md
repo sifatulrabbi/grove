@@ -116,6 +116,10 @@ This changes local history and external GitHub state. Confirm the intended owner
 
 Run read-only checks for required tools, configuration, profile roots, template executables, installed Grove skills, stale registered worktrees, and orphan Grove session names. Doctor reports pass/warn/fail and never fixes, prunes, installs, or kills anything.
 
+### `grove usage`
+
+Show this complete guide with terminal-friendly Markdown formatting. The guide is embedded in the Grove binary, so the command works from any directory without needing a source checkout. Redirected output is the original Markdown, which makes commands such as `grove usage | less` and `grove usage > grove-usage.md` work cleanly.
+
 ### `grove skill install`
 
 Install the embedded Grove skill into:

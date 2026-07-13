@@ -119,6 +119,31 @@ func TestE2EUnknownCommandExitsNonzero(t *testing.T) {
 	}
 }
 
+func TestE2EUsageIsEmbeddedInBinary(t *testing.T) {
+	bin := e2eBinary(t)
+	root := testutil.RepoRoot(t)
+
+	cmd := exec.Command(bin, "usage")
+	cmd.Dir = t.TempDir()
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("grove usage (subprocess) error = %v\nstderr=%s", err, errb.String())
+	}
+
+	want, err := os.ReadFile(filepath.Join(root, "docs", "USAGE.md"))
+	if err != nil {
+		t.Fatalf("read docs/USAGE.md: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Error("subprocess stdout does not match the complete embedded USAGE.md")
+	}
+	if errb.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", errb.String())
+	}
+}
+
 func TestE2ENewSucceeds(t *testing.T) {
 	bin := e2eBinary(t)
 	testutil.NewFakeTmux(t)

@@ -36,6 +36,7 @@ grove open NAME [at PROFILE]
 grove finish TASK [--force]
 grove publish [--public | --private]
 grove doctor
+grove usage
 ```
 
 Examples:
@@ -69,7 +70,8 @@ Built-in profiles are `personal` and `work`. Built-in templates are:
 
 `grove new` deliberately requires `at PROFILE`; `default_profile` is used only when another command must resolve an existing repository. Agent names and launch messages do not belong in configuration.
 
-See [docs/USAGE.md](docs/USAGE.md) for the configuration format and command details.
+Run `grove usage` to read the complete guide with terminal-friendly Markdown
+formatting, or see [docs/USAGE.md](docs/USAGE.md) for the same documentation.
 
 ## Safety
 
