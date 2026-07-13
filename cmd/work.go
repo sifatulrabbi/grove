@@ -38,6 +38,7 @@ type workResult struct {
 	Created           bool                       `json:"created"`
 	Session           *string                    `json:"session"`
 	SessionCreated    bool                       `json:"session_created"`
+	WindowsCreated    []string                   `json:"windows_created"`
 	HandoffSeeded     bool                       `json:"handoff_seeded"`
 	Profile           string                     `json:"profile"`
 }
@@ -95,7 +96,8 @@ func runWork(cmd *cobra.Command, args []string) error {
 		BranchDisposition: prepared.Disposition, SourceRef: prepared.SourceRef,
 		Commit: prepared.Commit, Fetched: prepared.Fetched, FastForwarded: prepared.FastForwarded,
 		Session: prepared.Session, SessionCreated: prepared.SessionCreated,
-		HandoffSeeded: prepared.HandoffSeeded, Profile: profile.Name,
+		WindowsCreated: prepared.WindowsCreated,
+		HandoffSeeded:  prepared.HandoffSeeded, Profile: profile.Name,
 	}
 	useJSON, _ := cmd.Flags().GetBool("json")
 	if useJSON {

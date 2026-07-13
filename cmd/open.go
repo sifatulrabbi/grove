@@ -44,16 +44,14 @@ func runOpen(_ *cobra.Command, args []string) error {
 	if !tmuxx.Available() {
 		return tmuxx.ErrNotInstalled
 	}
-	if !tmuxx.SessionExists(target.Session) {
-		result, err := workflow.PrepareSession(workflow.SessionOptions{
-			Name: target.Session, WorkingDir: target.Path, Windows: target.Profile.TmuxWindows, Err: os.Stderr,
-		})
-		if err != nil {
-			return err
-		}
-		if result.Name == "" {
-			return tmuxx.ErrNotInstalled
-		}
+	result, err := workflow.PrepareSession(workflow.SessionOptions{
+		Name: target.Session, WorkingDir: target.Path, Windows: target.Profile.TmuxWindows, Err: os.Stderr,
+	})
+	if err != nil {
+		return err
+	}
+	if result.Name == "" {
+		return tmuxx.ErrNotInstalled
 	}
 	fmt.Fprintf(os.Stderr, "opening tmux session %s\n", target.Session)
 	return tmuxx.SwitchOrAttach(target.Session)

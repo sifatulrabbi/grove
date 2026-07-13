@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sifatulrabbi/grove/internal/testutil"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 )
 
 func TestPrepareSessionIsAgentNeutralAndIdempotent(t *testing.T) {
@@ -34,6 +35,9 @@ func TestPrepareSessionIsAgentNeutralAndIdempotent(t *testing.T) {
 	if second.Name != first.Name || second.Created {
 		t.Fatalf("second result = %+v, want the existing session reused", second)
 	}
+	if len(first.WindowsCreated) != 3 || len(second.WindowsCreated) != 0 {
+		t.Fatalf("first windows = %v, second windows = %v; want all then none", first.WindowsCreated, second.WindowsCreated)
+	}
 	newSessions := 0
 	for _, line := range ft.Lines(t) {
 		if strings.HasPrefix(line, "new-session ") {
@@ -45,6 +49,35 @@ func TestPrepareSessionIsAgentNeutralAndIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(diagnostics.String(), "tmux attach -t proj-grove-fix-auth") {
 		t.Fatalf("diagnostics = %q, want an attach hint", diagnostics.String())
+	}
+}
+
+func TestPrepareSessionAddsOnlyMissingConfiguredWindows(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	cwd := t.TempDir()
+	if err := tmuxx.CreateSession("proj-grove-adopted", cwd, []string{"zsh", "shell"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := PrepareSession(SessionOptions{
+		Name: "proj-grove-adopted", WorkingDir: cwd, Windows: []string{"edit", "shell", "server"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Created || strings.Join(result.WindowsCreated, ",") != "edit,server" {
+		t.Fatalf("result = %+v, want only edit and server created", result)
+	}
+	windows, err := tmuxx.ListWindows("proj-grove-adopted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(windows, ","); got != "zsh,shell,edit,server" {
+		t.Fatalf("windows = %q, want existing windows preserved and missing appended", got)
+	}
+	for _, line := range ft.Lines(t) {
+		if strings.HasPrefix(line, "kill-") {
+			t.Fatalf("unexpected destructive tmux call %q", line)
+		}
 	}
 }
 

@@ -72,6 +72,7 @@ type WorktreeResult struct {
 	Created        bool
 	Session        *string
 	SessionCreated bool
+	WindowsCreated []string
 	HandoffSeeded  bool
 }
 
@@ -219,6 +220,7 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 
 	var session *string
 	sessionCreated := false
+	windowsCreated := []string{}
 	if opts.UseTmux {
 		sr, err := PrepareSession(SessionOptions{
 			Prefix:     settings.SessionPrefix,
@@ -235,6 +237,7 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 			s := sr.Name
 			session = &s
 			sessionCreated = sr.Created
+			windowsCreated = append(windowsCreated, sr.WindowsCreated...)
 		}
 	}
 
@@ -249,6 +252,7 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 		Created:        created,
 		Session:        session,
 		SessionCreated: sessionCreated,
+		WindowsCreated: windowsCreated,
 		HandoffSeeded:  handoffSeeded,
 	}, nil
 }

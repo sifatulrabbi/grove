@@ -11,6 +11,7 @@ import (
 
 	"github.com/sifatulrabbi/grove/internal/fleet"
 	"github.com/sifatulrabbi/grove/internal/testutil"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 	"github.com/spf13/cobra"
 )
 
@@ -135,6 +136,36 @@ func TestOpenInsideTmuxSwitchesExactExistingSession(t *testing.T) {
 	for _, line := range lines {
 		if strings.HasPrefix(line, "attach ") || strings.HasPrefix(line, "new-session ") {
 			t.Errorf("existing in-tmux open used wrong operation: %q", line)
+		}
+	}
+}
+
+func TestOpenReconcilesExistingPartialSession(t *testing.T) {
+	testutil.RequireGit(t)
+	home := fakeHome(t)
+	repo := filepath.Join(home, "projects", "api")
+	testutil.InitGitRepo(t, repo)
+	t.Chdir(repo)
+	fake := testutil.NewFakeTmux(t)
+	t.Setenv("TMUX", "")
+	if err := tmuxx.CreateSession("proj-api", repo, []string{"zsh", "shell"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := runStatusOpenCommand(t, newOpenCmd(), []string{"api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, err := tmuxx.ListWindows("proj-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(windows, ","); got != "zsh,shell,edit,server" {
+		t.Fatalf("windows = %q, want partial session reconciled", got)
+	}
+	for _, line := range fake.Lines(t) {
+		if strings.HasPrefix(line, "kill-") {
+			t.Fatalf("open emitted destructive tmux command %q", line)
 		}
 	}
 }

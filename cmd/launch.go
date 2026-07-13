@@ -71,17 +71,15 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	if !tmuxx.Available() {
 		return fmt.Errorf("tmux is required to launch an agent")
 	}
-	if !tmuxx.SessionExists(target.Session) {
-		result, err := workflow.PrepareSession(workflow.SessionOptions{
-			Name: target.Session, WorkingDir: target.Path,
-			Windows: target.Profile.TmuxWindows, Err: os.Stderr,
-		})
-		if err != nil {
-			return err
-		}
-		if result.Name == "" {
-			return fmt.Errorf("tmux is required to launch an agent")
-		}
+	preparedSession, err := workflow.PrepareSession(workflow.SessionOptions{
+		Name: target.Session, WorkingDir: target.Path,
+		Windows: target.Profile.TmuxWindows, Err: os.Stderr,
+	})
+	if err != nil {
+		return err
+	}
+	if preparedSession.Name == "" {
+		return fmt.Errorf("tmux is required to launch an agent")
 	}
 	result, err := agent.Launch(agent.Options{
 		Agent: agentName, Message: message, Session: target.Session,
