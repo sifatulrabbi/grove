@@ -112,8 +112,28 @@ case "$1" in
     fi
     exit 0
     ;;
+  list-sessions)
+    # tmux list-sessions -F #{session_name}
+    if [ -n "$TMUX_FAKE_STATE" ] && [ -f "$TMUX_FAKE_STATE" ]; then
+      cat "$TMUX_FAKE_STATE"
+    fi
+    exit 0
+    ;;
   display-message)
     # tmux display-message -p -t TARGET #{pane_current_command}
+    raw_target="${4#=}"
+    target_session="${raw_target%%:*}"
+    target_window="${raw_target#*:}"
+    target_window="${target_window#=}"
+    target="$target_session:$target_window"
+    if [ -n "$TMUX_FAKE_PANE_COMMANDS" ] && [ -f "$TMUX_FAKE_PANE_COMMANDS" ]; then
+      while IFS="$tab" read -r pane_target pane_cmd; do
+        if [ "$pane_target" = "$target" ]; then
+          printf '%s\n' "$pane_cmd"
+          exit 0
+        fi
+      done < "$TMUX_FAKE_PANE_COMMANDS"
+    fi
     if [ -n "$TMUX_FAKE_PANE_CMD" ]; then
       printf '%s\n' "$TMUX_FAKE_PANE_CMD"
     else
@@ -147,6 +167,11 @@ case "$1" in
     fi
     exit 0
     ;;
+  switch-client|attach)
+    # Both connect forms must use an exact target.
+    resolve_session "${3%%:*}" >/dev/null || exit 1
+    exit 0
+    ;;
   *)
     exit 0
     ;;
@@ -156,12 +181,13 @@ esac
 // FakeTmux is a handle onto a fake tmux binary installed on PATH for the
 // duration of the current test.
 type FakeTmux struct {
-	Dir         string // directory containing the fake "tmux" executable
-	LogPath     string // records one line per invocation (space-joined argv)
-	StatePath   string // newline-separated list of "live" session names
-	WindowsPath string // records "session<TAB>window" for each created window
-	PaneDir     string // scripted capture-pane frames (files named 0, 1, 2, ...)
-	PaneIdxPath string // current capture-pane frame index
+	Dir              string // directory containing the fake "tmux" executable
+	LogPath          string // records one line per invocation (space-joined argv)
+	StatePath        string // newline-separated list of "live" session names
+	WindowsPath      string // records "session<TAB>window" for each created window
+	PaneDir          string // scripted capture-pane frames (files named 0, 1, 2, ...)
+	PaneIdxPath      string // current capture-pane frame index
+	PaneCommandsPath string // target<TAB>command overrides for display-message
 }
 
 // NewFakeTmux writes a fake tmux binary into a fresh directory and prepends
@@ -174,12 +200,13 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 
 	dir := t.TempDir()
 	f := &FakeTmux{
-		Dir:         dir,
-		LogPath:     filepath.Join(dir, "tmux.log"),
-		StatePath:   filepath.Join(dir, "tmux.sessions"),
-		WindowsPath: filepath.Join(dir, "tmux.windows"),
-		PaneDir:     filepath.Join(dir, "panes"),
-		PaneIdxPath: filepath.Join(dir, "pane.idx"),
+		Dir:              dir,
+		LogPath:          filepath.Join(dir, "tmux.log"),
+		StatePath:        filepath.Join(dir, "tmux.sessions"),
+		WindowsPath:      filepath.Join(dir, "tmux.windows"),
+		PaneDir:          filepath.Join(dir, "panes"),
+		PaneIdxPath:      filepath.Join(dir, "pane.idx"),
+		PaneCommandsPath: filepath.Join(dir, "pane.commands"),
 	}
 	if err := os.WriteFile(f.LogPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed log: %v", err)
@@ -189,6 +216,9 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	}
 	if err := os.WriteFile(f.WindowsPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed windows: %v", err)
+	}
+	if err := os.WriteFile(f.PaneCommandsPath, nil, 0o644); err != nil {
+		t.Fatalf("faketmux: seed pane commands: %v", err)
 	}
 	if err := os.MkdirAll(f.PaneDir, 0o755); err != nil {
 		t.Fatalf("faketmux: seed pane dir: %v", err)
@@ -203,6 +233,7 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	t.Setenv("TMUX_FAKE_PANE_CMD", "")
 	t.Setenv("TMUX_FAKE_PANE_DIR", f.PaneDir)
 	t.Setenv("TMUX_FAKE_PANE_IDX", f.PaneIdxPath)
+	t.Setenv("TMUX_FAKE_PANE_COMMANDS", f.PaneCommandsPath)
 	t.Setenv("TMUX_FAKE_EXIT_CODE", "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return f
@@ -241,6 +272,21 @@ func (f *FakeTmux) SetPaneFrames(t *testing.T, frames ...string) {
 func (f *FakeTmux) SetPaneCommand(t *testing.T, cmd string) {
 	t.Helper()
 	t.Setenv("TMUX_FAKE_PANE_CMD", cmd)
+}
+
+// SetPaneCommandFor makes display-message report cmd for one exact
+// session:window target while leaving other panes on the default response.
+func (f *FakeTmux) SetPaneCommandFor(t *testing.T, target, cmd string) {
+	t.Helper()
+	line := target + "\t" + cmd + "\n"
+	file, err := os.OpenFile(f.PaneCommandsPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("faketmux: open pane commands: %v", err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(line); err != nil {
+		t.Fatalf("faketmux: write pane command: %v", err)
+	}
 }
 
 // Fail makes every subsequent stub invocation exit with code instead of

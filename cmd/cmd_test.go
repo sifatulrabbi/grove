@@ -143,8 +143,9 @@ func assertFileContent(t *testing.T, path, want string) {
 
 func TestNewDefaultPath(t *testing.T) {
 	home := fakeHome(t)
+	testutil.NewFakeTmux(t)
 
-	stdout, stderr, err := runCLI(t, []string{"new", "myapp"})
+	stdout, stderr, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err != nil {
 		t.Fatalf("grove new error = %v (stderr=%s)", err, stderr)
 	}
@@ -163,8 +164,9 @@ func TestNewDefaultPath(t *testing.T) {
 
 func TestNewStdoutIsExactlyThePath(t *testing.T) {
 	fakeHome(t)
+	testutil.NewFakeTmux(t)
 
-	stdout, stderr, err := runCLI(t, []string{"new", "cleanpath"})
+	stdout, stderr, err := runCLI(t, []string{"new", "cleanpath", "at", "personal"})
 	if err != nil {
 		t.Fatalf("grove new error = %v", err)
 	}
@@ -236,7 +238,7 @@ func TestNewExistingNonEmptyTargetErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error for an existing non-empty target")
 	}
@@ -247,12 +249,13 @@ func TestNewExistingNonEmptyTargetErrors(t *testing.T) {
 
 func TestNewExistingEmptyTargetSucceeds(t *testing.T) {
 	home := fakeHome(t)
+	testutil.NewFakeTmux(t)
 	target := filepath.Join(home, "projects", "myapp")
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	stdout, _, err := runCLI(t, []string{"new", "myapp"})
+	stdout, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err != nil {
 		t.Fatalf("grove new error = %v, want success for an existing but empty target", err)
 	}
@@ -1061,7 +1064,7 @@ func TestWorktreeNewOpenClaudeImpliesTmuxAndLaunchesWhenIdle(t *testing.T) {
 	}
 	// Exactly one literal send-keys line plus one Enter, into the claude window,
 	// using the "=" exact-match target.
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	q := "'/goal achieve the goal(s) in @.planning/HANDOFF.md'"
 	wantLine := "if command -v claude-fable >/dev/null 2>&1; then claude-fable " + q + "; else claude " + q + "; fi"
 	if !containsLine(lines, "send-keys -t "+target+" -l "+wantLine) {
@@ -1106,7 +1109,7 @@ kickoff_message = "/start {title} on {branch} at {path} -- it's go time"
 	msg := "/start " + title + " on " + branch + " at " + wtPath + " -- it's go time"
 	escaped := "'" + strings.ReplaceAll(msg, "'", `'\''`) + "'"
 	wantLine := "if command -v my-claude >/dev/null 2>&1; then my-claude " + escaped + "; else claude-stable " + escaped + "; fi"
-	target := "=proj-myrepo-" + title + ":claude"
+	target := "=proj-myrepo-fix_auth:=claude"
 
 	if !containsLine(ft.Lines(t), "send-keys -t "+target+" -l "+wantLine) {
 		t.Errorf("tmux invocations = %v\nwant literal line: %q", ft.Lines(t), "send-keys -t "+target+" -l "+wantLine)
@@ -1172,7 +1175,7 @@ func TestWorktreeNewOpenClaudeIdempotentReRun(t *testing.T) {
 		t.Errorf("run 2 claude_launched = %v, want false (already running)", obj2["claude_launched"])
 	}
 	// Exactly one launch across both runs.
-	if n := countWithPrefix(ft.Lines(t), "send-keys -t =proj-myrepo-agent:claude -l "); n != 1 {
+	if n := countWithPrefix(ft.Lines(t), "send-keys -t =proj-myrepo-agent:=claude -l "); n != 1 {
 		t.Errorf("literal send-keys count across both runs = %d, want exactly 1", n)
 	}
 }
@@ -1341,7 +1344,7 @@ func TestOpenClaudeAutoAcceptsTrustPrompt(t *testing.T) {
 		t.Errorf("stderr = %q, want it to log the trust acceptance", stderr)
 	}
 	// Exactly one Enter beyond the launch-line Enter (the single trust accept).
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	if n := enterSends(ft.Lines(t), target); n != 2 {
 		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
 	}
@@ -1374,7 +1377,7 @@ func TestOpenClaudeReadyPaneExitsWithoutSending(t *testing.T) {
 		t.Errorf("stderr = %q, must NOT accept when there is no trust prompt", stderr)
 	}
 	// No Enter beyond the launch-line Enter.
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	if n := enterSends(ft.Lines(t), target); n != 1 {
 		t.Errorf("Enter sends to %s = %d, want 1 (launch only; watcher must send nothing)", target, n)
 	}
@@ -1410,7 +1413,7 @@ func TestOpenClaudeTrustTimeoutSendsNothing(t *testing.T) {
 	if !strings.Contains(stderr, "could not determine claude's folder-trust state") {
 		t.Errorf("stderr = %q, want a one-line 'could not determine' notice on timeout", stderr)
 	}
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	if n := enterSends(ft.Lines(t), target); n != 1 {
 		t.Errorf("Enter sends to %s = %d, want 1 (launch only; no keys on timeout)", target, n)
 	}
@@ -1474,7 +1477,7 @@ func TestOpenClaudeIgnoresLaunchLineEcho(t *testing.T) {
 	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
 		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
 	}
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	if n := enterSends(ft.Lines(t), target); n != 2 {
 		t.Errorf("Enter sends to %s = %d, want 2 (launch + one trust accept)", target, n)
 	}
@@ -1508,7 +1511,7 @@ func TestOpenClaudeTrustWinsOverReadyMarker(t *testing.T) {
 	if !strings.Contains(stderr, "accepted claude folder-trust prompt") {
 		t.Errorf("stderr = %q, want the trust prompt to have been accepted", stderr)
 	}
-	target := "=proj-myrepo-agent:claude"
+	target := "=proj-myrepo-agent:=claude"
 	if n := enterSends(ft.Lines(t), target); n != 2 {
 		t.Errorf("Enter sends to %s = %d, want 2 (launch + trust accept, not a ready-exit)", target, n)
 	}

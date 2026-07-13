@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sifatulrabbi/grove/internal/fleet"
 	"github.com/sifatulrabbi/grove/internal/testutil"
 )
 
@@ -119,12 +121,13 @@ func TestE2EUnknownCommandExitsNonzero(t *testing.T) {
 
 func TestE2ENewSucceeds(t *testing.T) {
 	bin := e2eBinary(t)
+	testutil.NewFakeTmux(t)
 	home := filepath.Join(testutil.ItestDir(t), "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(bin, "new", "demo")
+	cmd := exec.Command(bin, "new", "demo", "at", "personal")
 	cmd.Env = overrideEnv(os.Environ(),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
@@ -197,5 +200,139 @@ func TestE2ETmuxNeverAttachesAndProcessExits(t *testing.T) {
 	wantSession := "proj-repo-attach-test"
 	if !strings.Contains(errb.String(), "tmux session ready: "+wantSession) {
 		t.Errorf("stderr = %q, want it to mention the session is ready", errb.String())
+	}
+}
+
+// TestE2EV2Lifecycle exercises the real compiled command tree across the
+// principal v2 workflow. Every outward or interactive dependency is a local
+// shim: FakeTmux records pane operations, gh only records argv, and the agent
+// and template commands are inert test executables. No network or live tmux
+// server is involved.
+func TestE2EV2Lifecycle(t *testing.T) {
+	testutil.RequireGit(t)
+	bin := e2eBinary(t)
+	itest := testutil.ItestDir(t)
+	home := filepath.Join(itest, "home")
+	projects := filepath.Join(itest, "personal-projects")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, home, fmt.Sprintf(`
+default_profile = "personal"
+
+[profiles.personal]
+root = %q
+
+[profiles.personal.publish]
+owner = "grove-e2e"
+visibility = "private"
+`, projects))
+
+	fakeTmux := testutil.NewFakeTmux(t)
+	bunLog := filepath.Join(itest, "bun.log")
+	installCommandShim(t, "bun", `printf 'cwd=%s args=%s\n' "$PWD" "$*" >> "$BUN_E2E_LOG"`)
+	installCommandShim(t, "codex", `exit 0`)
+	ghLog := installFakeGH(t)
+	t.Setenv("BUN_E2E_LOG", bunLog)
+	t.Setenv("TMUX", "")
+
+	baseEnv := overrideEnv(os.Environ(),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+		"TMUX=",
+	)
+	run := func(dir string, args ...string) (string, string) {
+		t.Helper()
+		command := exec.Command(bin, args...)
+		command.Dir = dir
+		command.Env = baseEnv
+		var stdout, stderr bytes.Buffer
+		command.Stdout, command.Stderr = &stdout, &stderr
+		if err := command.Run(); err != nil {
+			t.Fatalf("grove %s: %v\nstdout=%s\nstderr=%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+
+	stdout, _ := run(itest, "new", "api", "at", "personal", "with", "ts", "--json")
+	var created preparedNewResult
+	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
+		t.Fatalf("new JSON = %q: %v", stdout, err)
+	}
+	project := filepath.Join(projects, "api")
+	if created.Path != project || created.Profile != "personal" || created.Session == nil || *created.Session != "proj-api" {
+		t.Fatalf("new result = %+v, want personal api with proj-api session", created)
+	}
+	if created.Template == nil || *created.Template != "ts" || created.StepsRun != 1 {
+		t.Fatalf("new result = %+v, want one ts template step", created)
+	}
+	if got, err := os.ReadFile(bunLog); err != nil || string(got) != "cwd="+project+" args=init -y\n" {
+		t.Fatalf("bun shim log = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(project, "README.md")); err != nil {
+		t.Fatalf("new project README missing: %v", err)
+	}
+
+	message := "fix the redirect loop"
+	stdout, _ = run(project, "launch", "codex", "on", "api", "to", message, "--json")
+	var launched struct {
+		Agent, Session, Window string
+		Submitted              bool
+	}
+	if err := json.Unmarshal([]byte(stdout), &launched); err != nil {
+		t.Fatalf("launch JSON = %q: %v", stdout, err)
+	}
+	if launched.Agent != "codex" || launched.Session != "proj-api" || launched.Window != "agent-codex" || !launched.Submitted {
+		t.Fatalf("launch result = %+v", launched)
+	}
+	tmuxCalls := strings.Join(fakeTmux.Lines(t), "\n")
+	if !strings.Contains(tmuxCalls, "new-window -t =proj-api -n agent-codex -c "+project) {
+		t.Fatalf("tmux calls missing exact agent window creation:\n%s", tmuxCalls)
+	}
+	if !strings.Contains(tmuxCalls, "send-keys -t =proj-api:=agent-codex -l") || !strings.Contains(tmuxCalls, "'"+message+"'") {
+		t.Fatalf("tmux calls missing literal launch message:\n%s", tmuxCalls)
+	}
+
+	stdout, _ = run(project, "status", "--json")
+	var inventory []struct {
+		Repo          string        `json:"repo"`
+		Session       *string       `json:"session"`
+		SessionActive bool          `json:"session_active"`
+		Agents        []fleet.Agent `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &inventory); err != nil {
+		t.Fatalf("status JSON = %q: %v", stdout, err)
+	}
+	if len(inventory) != 1 || inventory[0].Repo != "api" || inventory[0].Session == nil || *inventory[0].Session != "proj-api" || !inventory[0].SessionActive {
+		t.Fatalf("status inventory = %+v", inventory)
+	}
+	if len(inventory[0].Agents) != 1 || inventory[0].Agents[0].Name != "codex" {
+		t.Fatalf("status agents = %+v, want codex", inventory[0].Agents)
+	}
+
+	// `new` deliberately leaves an unborn repository; set only local identity
+	// so publish can create its initial commit without touching user config.
+	testutil.RunGit(t, project, "config", "user.email", "grove-e2e@example.com")
+	testutil.RunGit(t, project, "config", "user.name", "grove e2e")
+	stdout, _ = run(project, "publish", "--json")
+	var published publishResult
+	if err := json.Unmarshal([]byte(stdout), &published); err != nil {
+		t.Fatalf("publish JSON = %q: %v", stdout, err)
+	}
+	if published.Repo != "grove-e2e/api" || published.URL != "https://github.com/grove-e2e/api" || !published.Private || !published.InitialCommit || !published.Pushed {
+		t.Fatalf("publish result = %+v", published)
+	}
+	ghCalls, err := os.ReadFile(ghLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ghCalls), "auth status") || !strings.Contains(string(ghCalls), "repo create grove-e2e/api --private --source . --remote origin --push") {
+		t.Fatalf("gh shim calls = %q", ghCalls)
+	}
+
+	for _, line := range fakeTmux.Lines(t) {
+		if strings.HasPrefix(line, "attach") || strings.HasPrefix(line, "switch-client") || strings.Contains(line, "kill-server") {
+			t.Fatalf("lifecycle emitted forbidden real-client/broad-cleanup operation: %q", line)
+		}
 	}
 }

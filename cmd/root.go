@@ -19,15 +19,24 @@ var rootCmd = newRootCmd()
 func newRootCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "grove",
-		Short: "Scaffold projects, prepare git worktrees, and launch tmux sessions",
+		Short: "Prepare project workspaces, worktrees, tmux sessions, and agents",
 		Long: "grove is a personal dev-workflow CLI.\n\n" +
-			"  grove new <name>            create a new project repo\n" +
-			"  grove worktree --new <t>    prepare a git worktree (optionally in tmux)\n" +
+			"  grove new NAME at PROFILE   create and prepare a project workspace\n" +
+			"  grove work on TASK          prepare a task worktree and tmux session\n" +
+			"  grove launch AGENT ...      explicitly launch an agent in a workspace\n" +
+			"  grove status                show the project and worktree fleet\n" +
 			"  grove skill install         install grove's agent skill",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	c.AddCommand(newNewCmd())
+	c.AddCommand(newWorkCmd())
+	c.AddCommand(newLaunchCmd())
+	c.AddCommand(newStatusCmd())
+	c.AddCommand(newOpenCmd())
+	c.AddCommand(newFinishCmd())
+	c.AddCommand(newPublishCmd())
+	c.AddCommand(newDoctorCmd())
 	c.AddCommand(newWorktreeCmd())
 	c.AddCommand(newSkillCmd())
 	return c

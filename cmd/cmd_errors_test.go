@@ -27,7 +27,7 @@ func TestNewConfigLoadErrorPropagates(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "")
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error when config cannot be loaded")
 	}
@@ -43,7 +43,7 @@ func TestNewExistingTargetIsFileErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error when the target path is an existing file")
 	}
@@ -66,7 +66,7 @@ func TestNewExistingTargetUnreadableErrors(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(target, 0o755) })
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error when the existing target can't be read")
 	}
@@ -81,7 +81,7 @@ func TestNewMkdirAllFailureErrors(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(projectsDir, 0o755) })
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error when the target can't be created")
 	}
@@ -94,7 +94,7 @@ func TestNewGitInitFailureErrors(t *testing.T) {
 	fakeHome(t)
 	t.Setenv("PATH", "")
 
-	_, _, err := runCLI(t, []string{"new", "myapp"})
+	_, _, err := runCLI(t, []string{"new", "myapp", "at", "personal"})
 	if err == nil {
 		t.Fatal("grove new error = nil, want error when git is not installed")
 	}
