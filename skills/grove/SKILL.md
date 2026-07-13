@@ -20,13 +20,14 @@ Stay in the current working directory unless the user asks otherwise. Let Grove 
 
 ```text
 grove new NAME at PROFILE [with TEMPLATE] [to GOAL] [--json]
-grove work [on] TASK [to GOAL] [at PROFILE] [--json]
+grove work [on] TASK [to GOAL] [at PROFILE] [--branch BRANCH] [--dry-run] [--json]
 grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE [--json]
 grove status [--json]
 grove open NAME [at PROFILE]
 grove finish TASK [--force] [--json]
 grove publish [--public | --private] [--json]
 grove doctor [--json]
+grove config show [at PROFILE] [--json]
 grove usage
 grove skill install
 ```
@@ -54,6 +55,17 @@ The `on` word is optional, but prefer it in human-facing instructions. `at PROFI
 
 The task worktree is created under `<main-repo>/.worktrees/`, on the configured branch prefix. Configured local files are copied without overwriting existing destination files, configured directories are created, and `.worktrees/` is added to the repository-local Git exclude. Add `--json` for structured output.
 
+For an existing teammate or review branch, pass the exact branch instead of letting Grove mint a prefixed branch:
+
+```sh
+grove work on review-auth --branch nahiyan/fix-auth --dry-run
+grove work on review-auth --branch nahiyan/fix-auth
+```
+
+Grove fetches the exact upstream ref, creates a tracking local branch when needed, and safely fast-forwards a behind local branch. It refuses missing, ahead, diverged, or already-checked-out explicit branches. Never replace a failed explicit adoption with a conventional task branch: that can silently omit the teammate's commits. Conventional creation also fails when same-leaf branches exist under other namespaces; inspect the candidates before considering `--force-new-branch`.
+
+Use `--dry-run` to inspect branch resolution, copied files, directories, handoff, session, and windows without changing Git, files, or tmux. Use `grove config show [at PROFILE]` when effective inherited configuration is unclear.
+
 ## Launch an agent explicitly
 
 After preparation, launch exactly the agent requested by the user:
@@ -77,7 +89,7 @@ Use `on TARGET at PROFILE` to disambiguate same-named projects. Never type launc
 
 ## Inspect and open
 
-Use `grove status` to see projects, worktrees, sessions, and `agent-*` state. Use `grove open NAME [at PROFILE]` to attach/switch to the resolved exact session. Report the path/session and what Grove did. `grove status` accepts `--json`; `grove open` does not.
+Use `grove status` to see projects, worktrees, sessions, and `agent-*` state. Use `grove open NAME [at PROFILE]` to attach/switch to the resolved exact session. `work`, `open`, and `launch` add missing configured base windows while preserving existing panes and extra windows. Report the path/session and what Grove did. `grove status` accepts `--json`; `grove open` does not.
 
 `grove usage` prints the embedded complete guide from any directory. `grove skill install` installs that same embedded skill to `~/.claude/skills/grove/SKILL.md` and `~/.agents/skills/grove/SKILL.md`; matching files are left untouched and outdated files are updated.
 
@@ -90,6 +102,8 @@ grove finish fix-auth
 ```
 
 If it refuses, inspect the exact worktree with `git -C <path> status`. Before `grove finish fix-auth --force`, explain that uncommitted files and an unmerged branch may be destroyed, then obtain explicit user confirmation. Never infer consent from a general cleanup request.
+
+Grove deletes a branch only when repository-local provenance proves Grove created that exact branch. Adopted, unknown, detached, and re-branched workspaces keep their branches even under `--force`; do not bypass that ownership boundary with manual Git deletion unless the user separately and explicitly requests it.
 
 Grove cleanup is limited to the exact owned task session. **Never run `tmux kill-server`. Never kill sessions by wildcard, prefix, loop, or broad/pattern cleanup.** If exact ownership cannot be established, stop and ask.
 

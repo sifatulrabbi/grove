@@ -29,13 +29,14 @@ The second command installs Grove's bundled agent skill for Claude Code and othe
 
 ```text
 grove new NAME at PROFILE [with TEMPLATE] [to GOAL]
-grove work [on] TASK [to GOAL] [at PROFILE]
+grove work [on] TASK [to GOAL] [at PROFILE] [--branch BRANCH] [--dry-run]
 grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE
 grove status
 grove open NAME [at PROFILE]
 grove finish TASK [--force]
 grove publish [--public | --private]
 grove doctor
+grove config show [at PROFILE]
 grove usage
 ```
 
@@ -48,6 +49,12 @@ grove new dashboard at work with ts
 # A task worktree and handoff, without starting an agent
 grove work on fix-auth to "fix the expired-token redirect loop"
 
+# Fetch and adopt a teammate's exact branch, without silently forking it
+grove work on review-auth --branch nahiyan/fix-auth
+
+# Preview the resolved branch, files, directories, session, and windows
+grove work on review-auth --branch nahiyan/fix-auth --dry-run
+
 # Different agents in separate windows of the same workspace
 grove launch codex on fix-auth to "implement the fix"
 grove launch claude-fable on fix-auth to "review the implementation"
@@ -57,6 +64,8 @@ grove launch codex to "run the tests and explain any failures"
 ```
 
 Each selected agent gets a dedicated `agent-<name>` tmux window. Grove refuses to type into a busy agent window.
+
+`grove work --branch` fetches the exact upstream branch before preparing the worktree. It creates a tracking local branch when needed, safely fast-forwards a behind local branch, and refuses missing, ahead, diverged, or already-checked-out branches. Without `--branch`, Grove warns about same-leaf branches under other namespaces instead of silently creating a plausible but unrelated fork; `--force-new-branch` is the explicit override.
 
 ## Profiles and templates
 
@@ -72,13 +81,14 @@ Built-in profiles are `personal` and `work`. Built-in templates are:
 
 Run `grove usage` to read the complete guide with terminal-friendly Markdown
 formatting, or see [docs/USAGE.md](docs/USAGE.md) for the same documentation.
+Use `grove config show` to inspect the fully resolved profile before preparing work.
 
 ## Safety
 
-- `grove finish TASK` removes only a registered Grove worktree and its exact owned tmux session. Without `--force`, dirty worktrees, unmerged branches, and busy `agent-*` windows are protected. Inspect the worktree and confirm disposable work before using `--force`.
+- `grove finish TASK` removes only a registered Grove worktree and its exact owned tmux session. It deletes a branch only when repository-local provenance proves Grove created that exact branch; adopted, unknown, detached, and re-branched workspaces keep their branches. Without `--force`, dirty worktrees, unmerged Grove-created branches, and busy `agent-*` windows are protected.
 - `grove publish` can create an initial commit, create a GitHub repository, add `origin`, and push. Check the selected profile's owner and visibility before running it.
 - Grove must never kill the tmux server. Session cleanup is limited to the exact session owned by the selected project/task—never a prefix, wildcard, or broad cleanup.
-- Copied files such as `.env` are point-in-time copies. Existing destination files are not overwritten.
+- Copied files such as `.env` and `.env.local` (matched by `.env.*`) are point-in-time copies. Existing destination files are not overwritten.
 - `.worktrees/` is ignored through the repository-local `.git/info/exclude`; Grove does not edit the tracked `.gitignore`.
 
 ## Legacy compatibility

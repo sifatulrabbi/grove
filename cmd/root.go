@@ -22,9 +22,10 @@ func newRootCmd() *cobra.Command {
 		Short: "Prepare project workspaces, worktrees, tmux sessions, and agents",
 		Long: "grove is a personal dev-workflow CLI.\n\n" +
 			"  grove new NAME at PROFILE   create and prepare a project workspace\n" +
-			"  grove work on TASK          prepare a task worktree and tmux session\n" +
+			"  grove work on TASK          create or adopt a task branch and workspace\n" +
 			"  grove launch AGENT ...      explicitly launch an agent in a workspace\n" +
 			"  grove status                show the project and worktree fleet\n" +
+			"  grove config show           inspect resolved workspace configuration\n" +
 			"  grove usage                 show the complete usage guide\n" +
 			"  grove skill install         install grove's agent skill",
 		SilenceUsage:  true,

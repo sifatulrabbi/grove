@@ -19,7 +19,8 @@ func newFinishCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "finish TASK",
 		Short: "Safely remove a finished task workspace",
-		Long: "Remove a task worktree, its exact tmux session, and its branch.\n" +
+		Long: "Remove a task worktree and its exact tmux session. Grove deletes the branch\n" +
+			"only when repository-local provenance proves Grove created that exact branch.\n" +
 			"Without --force, Grove refuses while an agent-* window is busy.",
 		Args: cobra.ExactArgs(1),
 		RunE: runFinish,

@@ -35,7 +35,7 @@ Plain stdout is the created path. `--json` reports the path, profile, template, 
 
 This command does **not** launch an agent. Use `grove launch` afterward when wanted.
 
-### `grove work [on] TASK [to GOAL] [at PROFILE] [--json]`
+### `grove work [on] TASK [to GOAL] [at PROFILE] [--branch BRANCH] [--dry-run] [--json]`
 
 Create or reuse a task worktree in the current Git repository and prepare its detached tmux session.
 
@@ -44,11 +44,27 @@ grove work fix-auth
 grove work on fix-auth
 grove work on fix-auth to "fix the redirect loop"
 grove work on fix-auth at work
+grove work on review-auth --branch nahiyan/project-context-for-nova
+grove work on review-auth --branch origin/nahiyan/project-context-for-nova --dry-run
 ```
 
-The worktree lives at `<main-repo>/.worktrees/<repo>-<task>` on branch `<branch-prefix><task>`. Grove copies configured local files without overwriting existing ones, creates configured directories, and locally excludes `.worktrees/` through `.git/info/exclude`.
+Without `--branch`, the worktree lives at `<main-repo>/.worktrees/<repo>-<task>` on branch `<branch-prefix><task>`. Before creating it, Grove checks local and known remote-tracking branches for the same leaf name under a different namespace. A match fails with candidates and suggested commands instead of silently creating a plausible but unrelated fork. Use `--force-new-branch` only when that conventional branch is genuinely intended.
 
-The profile is inferred from the current repository; `at PROFILE` overrides it. `to GOAL` seeds the same non-overwriting handoff used by `new`. Re-running the command safely reuses the worktree/session.
+With `--branch`, Grove adopts the exact branch instead of applying the profile prefix:
+
+1. Resolve the remote from an explicit `REMOTE/BRANCH`, the local branch's upstream, `origin`, or the repository's sole remote.
+2. Fetch only that exact upstream ref without tags.
+3. Create a tracking local branch when the upstream exists and the local branch does not.
+4. Fast-forward a safely behind local branch to the fetched commit.
+5. Refuse when the branch is missing both locally and upstream, checked out elsewhere, ahead, diverged, or resolves to a different upstream commit.
+
+Explicit adoption never creates a missing branch. If the branch exists only locally, Grove may adopt it and reports that no upstream was found. Under `--json`, branch failures include a stable code, candidate refs, and suggested commands.
+
+Grove copies configured local files without overwriting existing ones, creates configured directories, and locally excludes `.worktrees/` through `.git/info/exclude`. A default pattern such as `.env.*` includes `.env.local`.
+
+The profile is inferred from the current repository; `at PROFILE` overrides it. `to GOAL` seeds the same non-overwriting handoff used by `new`. Re-running the command safely reuses the worktree/session and adds any missing configured tmux windows without disturbing existing panes or extra windows.
+
+`--dry-run` resolves the same branch policy and reports the path, branch disposition, source ref, commit, fetch/fast-forward intent, copied files, directories, handoff, session, and windows. It does not fetch, create refs or worktrees, edit excludes, copy files, seed a handoff, or touch tmux.
 
 This command also never launches an agent.
 
@@ -87,11 +103,11 @@ Scanning is bounded to direct repository children of profile roots plus the curr
 
 ### `grove open NAME [at PROFILE]`
 
-Resolve a project or current-repository task, prepare its tmux session if missing, then switch the current tmux client or attach from outside tmux. Use `at PROFILE` when project names are ambiguous.
+Resolve a project or current-repository task, reconcile any missing configured windows in its tmux session, then switch the current tmux client or attach from outside tmux. Existing panes and extra windows are preserved. Use `at PROFILE` when project names are ambiguous. `grove launch` performs the same reconciliation before preparing its agent window.
 
 ### `grove finish TASK [--force] [--json]`
 
-Remove a registered task worktree, its exact Grove-owned tmux session, and its branch.
+Remove a registered task worktree and its exact Grove-owned tmux session. Grove deletes the branch only when repository-local provenance proves that Grove created that exact branch for this worktree. Adopted branches, missing or corrupt provenance, detached worktrees, and worktrees switched to another branch are removed without deleting the branch.
 
 Without `--force`, Git protects dirty/untracked worktrees and unmerged branches, and Grove refuses while an `agent-*` window is busy. Because Grove worktrees commonly contain copied untracked files, force may eventually be needed—but inspect first:
 
@@ -100,7 +116,7 @@ git -C /path/to/worktree status
 grove finish fix-auth --force
 ```
 
-`--force` may destroy uncommitted work and delete an unmerged branch. Get explicit confirmation before using it.
+`--force` may destroy uncommitted work and delete an unmerged Grove-created branch. It does not turn an adopted or unknown branch into a deletable branch. Get explicit confirmation before using it.
 
 Grove targets only the exact session derived for this task. It must never run `tmux kill-server`, kill by prefix, or perform wildcard tmux cleanup.
 
@@ -115,6 +131,15 @@ This changes local history and external GitHub state. Confirm the intended owner
 ### `grove doctor [--json]`
 
 Run read-only checks for required tools, configuration, profile roots, template executables, installed Grove skills, stale registered worktrees, and orphan Grove session names. Doctor reports pass/warn/fail and never fixes, prunes, installs, or kills anything.
+
+### `grove config show [at PROFILE] [--json]`
+
+Show the fully resolved profile used for the current repository, or the explicitly selected profile. The output includes inherited root, branch prefix, copy patterns, created directories, session prefix, tmux windows, and publish settings. This is read-only and is useful before `work`, `new`, or `publish` when effective defaults are unclear.
+
+```sh
+grove config show
+grove config show at work --json
+```
 
 ### `grove usage`
 

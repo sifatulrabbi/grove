@@ -16,7 +16,9 @@ func newWorkCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "work [on] TASK [to GOAL] [at PROFILE]",
 		Short: "Prepare or reopen a task worktree",
-		Long: "Create or reuse the task worktree and its detached tmux session.\n" +
+		Long: "Create or reuse the conventional task branch, or fetch and adopt an exact\n" +
+			"existing branch with --branch. Explicit branches are never created when missing.\n" +
+			"Use --dry-run to inspect resolved changes without mutating Git, files, or tmux.\n" +
 			"This command never launches an agent; use grove launch separately.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: runWork,
