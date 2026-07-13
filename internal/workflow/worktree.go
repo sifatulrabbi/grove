@@ -61,6 +61,7 @@ type WorktreeSettings struct {
 type WorktreeResult struct {
 	Path           string
 	Branch         string
+	Disposition    BranchDisposition
 	Created        bool
 	Session        *string
 	SessionCreated bool
@@ -96,8 +97,14 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 		return WorktreeResult{}, err
 	}
 	created := !registered
+	disposition := BranchUnknown
 	if registered {
 		fmt.Fprintf(e.Err, "worktree already exists at %s (reusing)\n", worktreeDir)
+		if p, ok, err := readWorktreeProvenance(root, worktreeDir); err == nil && ok {
+			disposition = p.Disposition
+		} else if err != nil {
+			fmt.Fprintf(e.Err, "warning: %v; treating branch ownership as unknown\n", err)
+		}
 	} else {
 		exists, err := gitx.BranchExists(root, branch)
 		if err != nil {
@@ -105,6 +112,16 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 		}
 		if err := gitx.AddWorktree(copySrc, worktreeDir, branch, !exists); err != nil {
 			return WorktreeResult{}, err
+		}
+		if exists {
+			disposition = BranchAdopted
+		} else {
+			disposition = BranchCreated
+		}
+		if err := writeWorktreeProvenance(root, worktreeDir, worktreeProvenance{
+			Title: opts.Title, Branch: branch, Disposition: disposition,
+		}); err != nil {
+			return WorktreeResult{}, fmt.Errorf("recording Grove worktree provenance: %v", err)
 		}
 		fmt.Fprintf(e.Err, "created worktree at %s on branch %s\n", worktreeDir, branch)
 	}
@@ -156,6 +173,7 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 	return WorktreeResult{
 		Path:           worktreeDir,
 		Branch:         branch,
+		Disposition:    disposition,
 		Created:        created,
 		Session:        session,
 		SessionCreated: sessionCreated,
@@ -248,10 +266,12 @@ type RemoveWorktreeOptions struct {
 // WorktreeRemoveResult reports the outcome of worktree removal and its
 // best-effort session and branch cleanup.
 type WorktreeRemoveResult struct {
-	Path          string `json:"path"`
-	Removed       bool   `json:"removed"`
-	SessionKilled bool   `json:"session_killed"`
-	BranchDeleted bool   `json:"branch_deleted"`
+	Path              string            `json:"path"`
+	Removed           bool              `json:"removed"`
+	SessionKilled     bool              `json:"session_killed"`
+	Branch            string            `json:"branch,omitempty"`
+	BranchDisposition BranchDisposition `json:"branch_disposition"`
+	BranchDeleted     bool              `json:"branch_deleted"`
 }
 
 // RemoveWorktree removes only a git-registered Grove worktree, then attempts
@@ -276,14 +296,24 @@ func (e *Engine) RemoveWorktree(settings WorktreeSettings, opts RemoveWorktreeOp
 		return WorktreeRemoveResult{}, fmt.Errorf("no grove-managed worktree registered at %s", worktreeDir)
 	}
 
-	branch := settings.BranchPrefix + opts.Title
-	if actual, err := gitx.WorktreeBranch(root, worktreeDir); err == nil && actual != "" {
-		branch = actual
+	actualBranch, err := gitx.WorktreeBranch(root, worktreeDir)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	provenance, provenanceOK, provenanceErr := readWorktreeProvenance(root, worktreeDir)
+	disposition := BranchUnknown
+	if provenanceOK && provenanceErr == nil {
+		disposition = provenance.Disposition
+	} else if provenanceErr != nil {
+		fmt.Fprintf(e.Err, "warning: %v; treating branch ownership as unknown\n", provenanceErr)
 	}
 	if err := gitx.RemoveWorktree(root, worktreeDir, opts.Force); err != nil {
 		return WorktreeRemoveResult{}, fmt.Errorf("removing worktree %s: %v", worktreeDir, err)
 	}
 	fmt.Fprintf(e.Err, "removed worktree at %s\n", worktreeDir)
+	if err := removeWorktreeProvenance(root, worktreeDir); err != nil {
+		fmt.Fprintf(e.Err, "worktree removed, but Grove provenance could not be removed: %v\n", err)
+	}
 
 	sessionKilled := false
 	switch {
@@ -301,17 +331,35 @@ func (e *Engine) RemoveWorktree(settings WorktreeSettings, opts RemoveWorktreeOp
 	}
 
 	branchDeleted := false
-	if err := gitx.DeleteBranch(root, branch, opts.Force); err != nil {
-		fmt.Fprintf(e.Err, "worktree removed, but branch %s kept: %v\n", branch, err)
+	branchOwned := provenanceOK && provenanceErr == nil && provenance.Disposition == BranchCreated && actualBranch != "" && provenance.Branch == actualBranch
+	if !branchOwned {
+		reason := "Grove cannot prove it created this branch"
+		switch {
+		case actualBranch == "":
+			reason = "worktree was detached"
+		case provenanceOK && provenanceErr == nil && provenance.Branch != actualBranch:
+			reason = fmt.Sprintf("worktree moved from recorded branch %s", provenance.Branch)
+		case provenanceOK && provenance.Disposition == BranchAdopted:
+			reason = "branch was adopted"
+		}
+		if actualBranch == "" {
+			fmt.Fprintf(e.Err, "no branch deleted: %s\n", reason)
+		} else {
+			fmt.Fprintf(e.Err, "branch %s kept: %s\n", actualBranch, reason)
+		}
+	} else if err := gitx.DeleteBranch(root, actualBranch, opts.Force); err != nil {
+		fmt.Fprintf(e.Err, "worktree removed, but branch %s kept: %v\n", actualBranch, err)
 	} else {
 		branchDeleted = true
-		fmt.Fprintf(e.Err, "deleted branch %s\n", branch)
+		fmt.Fprintf(e.Err, "deleted branch %s\n", actualBranch)
 	}
 
 	return WorktreeRemoveResult{
-		Path:          worktreeDir,
-		Removed:       true,
-		SessionKilled: sessionKilled,
-		BranchDeleted: branchDeleted,
+		Path:              worktreeDir,
+		Removed:           true,
+		SessionKilled:     sessionKilled,
+		Branch:            actualBranch,
+		BranchDisposition: disposition,
+		BranchDeleted:     branchDeleted,
 	}, nil
 }
