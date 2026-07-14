@@ -17,10 +17,12 @@ import (
 
 func newLaunchCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   `launch AGENT [on TARGET] [at PROFILE] to "MESSAGE"`,
+		Use:   `launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to "MESSAGE"`,
 		Short: "Launch an explicitly selected agent in an existing workspace",
-		Args:  cobra.MinimumNArgs(1),
-		RunE:  runLaunch,
+		Example: `  grove launch codex on fix-auth to "implement the fix"
+  grove launch opencode with "opencode run" on fix-auth to "triage the PRs"`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: runLaunch,
 	}
 	c.Flags().Bool("json", false, "emit machine-readable JSON on stdout")
 	return c
@@ -32,6 +34,7 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	values, err := parseKeywordArgs("launch", args[1:],
+		keywordSpec{Name: "with", ValueName: "command"},
 		keywordSpec{Name: "on", ValueName: "target"},
 		keywordSpec{Name: "at", ValueName: "profile"},
 		keywordSpec{Name: "to", ValueName: "message"},
@@ -42,6 +45,13 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	message, ok := values["to"]
 	if !ok || strings.TrimSpace(message) == "" {
 		return fmt.Errorf(`launch: "to" MESSAGE is required`)
+	}
+	command := ""
+	if value, explicit := values["with"]; explicit {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf(`launch: "with" COMMAND must not be blank`)
+		}
+		command = value
 	}
 
 	cfg, err := config.Load()
@@ -82,7 +92,7 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("tmux is required to launch an agent")
 	}
 	result, err := agent.Launch(agent.Options{
-		Agent: agentName, Message: message, Session: target.Session,
+		Agent: agentName, Command: command, Message: message, Session: target.Session,
 		WorkingDir: target.Path, Err: os.Stderr,
 	})
 	if err != nil {
