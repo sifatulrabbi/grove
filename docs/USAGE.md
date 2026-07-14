@@ -4,7 +4,7 @@ Grove separates workspace preparation from agent launching:
 
 ```sh
 grove work on fix-auth
-grove launch codex on fix-auth to "fix the redirect loop"
+grove launch opencode with "opencode run" on fix-auth to "fix the redirect loop"
 ```
 
 `new` and `work` never start an agent. Profiles and templates never select one. This makes it natural to prepare a workspace without an agent, or use several agents on the same work under separate `agent-*` tmux windows.
@@ -68,12 +68,13 @@ The profile is inferred from the current repository; `at PROFILE` overrides it. 
 
 This command also never launches an agent.
 
-### `grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE [--json]`
+### `grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to MESSAGE [--json]`
 
 Explicitly launch the chosen agent in an existing Grove project or task workspace.
 
 ```sh
 grove launch codex on fix-auth to "implement the redirect fix"
+grove launch opencode with "opencode run" on fix-auth to "triage the PRs"
 grove launch claude-fable on fix-auth to "review the change"
 grove launch codex on dashboard at work to "add authentication"
 ```
@@ -86,7 +87,7 @@ grove launch codex to "inspect this project"
 
 `on TARGET` first resolves a task in the current repository, then a project in the profile fleet. Use `at PROFILE` to disambiguate same-named projects. `at` requires an explicit `on` target.
 
-The agent name is a shell-safe executable or alias resolved inside the target tmux shell. Grove creates or reuses `agent-<agent-name>`, checks that the pane is idle, safely submits the message as one argument, and refuses to type over a busy process. Different agent names therefore use different windows:
+The agent name is a validated, stable identity for the `agent-<agent-name>` window and status reporting. By default it is also the command resolved inside the target tmux shell. Use `with COMMAND` to provide any shell command prefix, including flags; Grove appends the message as one safely single-quoted argument. Grove checks that the pane is idle and refuses to type over a busy process. Different agent names therefore use different windows:
 
 ```text
 agent-codex
@@ -199,15 +200,15 @@ server = ["bun", "run", "dev"]
 
 Every profile requires a `root`. Other fields inherit from `[defaults]`:
 
-| Key | Purpose |
-| --- | --- |
-| `branch_prefix` | Prefix for branches created by `grove work`. |
-| `copy_patterns` | Filename globs copied into new task worktrees. |
-| `create_dirs` | Directories created in projects/worktrees. |
-| `session_prefix` | Prefix for exact Grove tmux session names. Give profiles distinct prefixes if same-named projects could collide. |
-| `tmux_windows` | Base non-agent windows prepared for each workspace. |
-| `publish.owner` | GitHub account/organization; empty uses authenticated `gh` account. |
-| `publish.visibility` | `private` or `public`; defaults to `private`. |
+| Key                  | Purpose                                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `branch_prefix`      | Prefix for branches created by `grove work`.                                                                     |
+| `copy_patterns`      | Filename globs copied into new task worktrees.                                                                   |
+| `create_dirs`        | Directories created in projects/worktrees.                                                                       |
+| `session_prefix`     | Prefix for exact Grove tmux session names. Give profiles distinct prefixes if same-named projects could collide. |
+| `tmux_windows`       | Base non-agent windows prepared for each workspace.                                                              |
+| `publish.owner`      | GitHub account/organization; empty uses authenticated `gh` account.                                              |
+| `publish.visibility` | `private` or `public`; defaults to `private`.                                                                    |
 
 `default_profile` helps commands resolve an existing repository outside all configured roots. It does not remove the explicit `at PROFILE` requirement from `grove new`.
 
