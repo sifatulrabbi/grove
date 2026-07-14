@@ -60,16 +60,18 @@ func TestParseKeywordArgs(t *testing.T) {
 		{
 			name:    "launch grammar",
 			command: "launch",
-			args:    []string{"on", "fix-auth", "at", "work", "to", "fix the redirect loop"},
+			args:    []string{"with", "opencode run", "on", "fix-auth", "at", "work", "to", "fix the redirect loop"},
 			allowed: []keywordSpec{
+				{Name: "with", ValueName: "command"},
 				{Name: "on", ValueName: "target"},
 				{Name: "at", ValueName: "profile"},
 				{Name: "to", ValueName: "message"},
 			},
 			want: map[string]string{
-				"on": "fix-auth",
-				"at": "work",
-				"to": "fix the redirect loop",
+				"with": "opencode run",
+				"on":   "fix-auth",
+				"at":   "work",
+				"to":   "fix the redirect loop",
 			},
 		},
 		{

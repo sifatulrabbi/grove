@@ -17,6 +17,7 @@ var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // Options describes one explicit agent launch.
 type Options struct {
 	Agent      string
+	Command    string
 	Message    string
 	Session    string
 	WorkingDir string
@@ -54,6 +55,9 @@ func Launch(opts Options) (Result, error) {
 	}
 	if strings.TrimSpace(opts.Message) == "" {
 		return Result{}, fmt.Errorf("launch message must not be empty")
+	}
+	if opts.Command != "" && strings.TrimSpace(opts.Command) == "" {
+		return Result{}, fmt.Errorf("launch command must not be blank")
 	}
 	if opts.Session == "" {
 		return Result{}, fmt.Errorf("launch session must not be empty")
@@ -93,7 +97,7 @@ func Launch(opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("agent %q is already busy in %s (pane command %q)", opts.Agent, target, paneCommand)
 	}
 
-	line := buildLaunchLine(opts.Agent, opts.Message)
+	line := buildLaunchLine(opts.Agent, opts.Command, opts.Message)
 	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
 		return Result{}, err
 	}
@@ -107,11 +111,15 @@ func Launch(opts Options) (Result, error) {
 	}, nil
 }
 
-func buildLaunchLine(name, message string) string {
+func buildLaunchLine(agentName, command, message string) string {
 	quotedMessage := tmuxx.ShellSingleQuote(message)
-	quotedName := tmuxx.ShellSingleQuote(name)
+	if command != "" {
+		return command + " " + quotedMessage
+	}
+
+	quotedName := tmuxx.ShellSingleQuote(agentName)
 	return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s %s; else printf 'grove: agent %%s not found\\n' %s; fi",
-		name, name, quotedMessage, quotedName)
+		agentName, agentName, quotedMessage, quotedName)
 }
 
 func contains(values []string, value string) bool {

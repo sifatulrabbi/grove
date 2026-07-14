@@ -107,10 +107,32 @@ func TestLaunchRequiresExistingSession(t *testing.T) {
 	}
 }
 
-func TestBuildLaunchLineDoesNotInterpretAgentName(t *testing.T) {
-	line := buildLaunchLine("codex", "hello")
-	if !strings.Contains(line, "command -v codex") || !strings.Contains(line, "codex 'hello'") {
-		t.Fatalf("line = %q", line)
+func TestBuildLaunchLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		agent   string
+		command string
+		message string
+		want    string
+	}{
+		{name: "default style", agent: "codex", message: "hello", want: "if command -v codex >/dev/null 2>&1; then codex 'hello'; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
+		{name: "OpenCode", agent: "opencode", command: "opencode run", message: "triage the PRs", want: "opencode run 'triage the PRs'"},
+		{name: "arbitrary flags", agent: "reviewer", command: "my-agent --mode review", message: "review this", want: "my-agent --mode review 'review this'"},
+		{name: "message quote safety", agent: "opencode", command: "opencode run", message: `review the user's $PATH; echo unsafe`, want: `opencode run 'review the user'\''s $PATH; echo unsafe'`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := buildLaunchLine(tt.agent, tt.command, tt.message); got != tt.want {
+				t.Fatalf("buildLaunchLine() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLaunchRejectsBlankCommand(t *testing.T) {
+	_, err := Launch(Options{Agent: "reviewer", Command: " \t ", Message: "review", Session: "unused", WorkingDir: "/tmp"})
+	if err == nil || !strings.Contains(err.Error(), "launch command must not be blank") {
+		t.Fatalf("Launch() error = %v, want blank command error", err)
 	}
 }
 

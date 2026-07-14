@@ -9,7 +9,7 @@ Grove separates preparation from execution:
 
 ```sh
 grove work on fix-auth to "fix the redirect loop"
-grove launch codex on fix-auth to "implement the fix"
+grove launch opencode with "opencode run" on fix-auth to "implement the fix"
 ```
 
 `grove new` and `grove work` **never launch agents**. Agent choice is always explicit with `grove launch`; it is never read from a profile or config default.
@@ -21,7 +21,7 @@ Stay in the current working directory unless the user asks otherwise. Let Grove 
 ```text
 grove new NAME at PROFILE [with TEMPLATE] [to GOAL] [--json]
 grove work [on] TASK [to GOAL] [at PROFILE] [--branch BRANCH] [--dry-run] [--json]
-grove launch AGENT [on TARGET] [at PROFILE] to MESSAGE [--json]
+grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to MESSAGE [--json]
 grove status [--json]
 grove open NAME [at PROFILE]
 grove finish TASK [--force] [--json]
@@ -72,10 +72,11 @@ After preparation, launch exactly the agent requested by the user:
 
 ```sh
 grove launch codex on fix-auth to "implement the redirect fix"
+grove launch opencode with "opencode run" on fix-auth to "triage the PRs"
 grove launch claude-fable on fix-auth to "review the implementation"
 ```
 
-Each agent name maps to a separate `agent-<name>` window, so several different agents can work in the same project/task. Grove refuses to type into a busy window. Do not add or suggest agent settings in profiles.
+Each agent name is a validated identity that maps to a separate `agent-<name>` window, so several different agents can work in the same project/task. The launch command defaults to the agent name. Use `with COMMAND` for an arbitrary shell command prefix such as `opencode run`; Grove safely appends the message as one argument. Grove refuses to type into a busy window. Do not add or suggest agent settings in profiles.
 
 When already inside a discovered Grove workspace, the target may be inferred:
 
