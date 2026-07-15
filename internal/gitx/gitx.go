@@ -88,24 +88,19 @@ func GitCommonDir(dir string) (string, error) {
 // naming, and listing key off this so grove behaves identically no matter
 // where it is invoked from.
 //
-// It derives the root from the git common dir (git rev-parse --git-common-dir),
-// which points at the main repository's git directory, and takes its parent.
-// This assumes the conventional layout where the git dir is <root>/.git. A repo
-// created with `git init --separate-git-dir=<elsewhere>` keeps its common dir
-// outside the working tree, so filepath.Dir would not yield the working-tree
-// root there -- an accepted limitation for this personal tool, whose contract
-// is the standard layout.
+// A primary checkout uses its common Git directory directly. Linked worktrees
+// use a per-worktree Git directory; conventional repositories resolve through
+// <root>/.git, while absorbed submodules expose their primary checkout through
+// core.worktree relative to the common directory.
 func MainRepoRoot() (string, error) {
-	commonDir, err := GitCommonDir("")
+	root, err := MainRepoRootAt("")
 	if err != nil {
 		if strings.Contains(err.Error(), "not a git repository") {
 			return "", errors.New("not inside a git repository")
 		}
 		return "", err
 	}
-	// GitCommonDir returns a cleaned path, so Dir gives the parent directly
-	// even when the common dir came from a relative "../../.git" in a subdir.
-	return filepath.Dir(commonDir), nil
+	return root, nil
 }
 
 // EnsureExcluded appends pattern as its own line to the repository's local

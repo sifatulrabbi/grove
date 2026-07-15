@@ -175,6 +175,48 @@ func TestMainRepoRootFromWorktree(t *testing.T) {
 	}
 }
 
+func TestMainRepoRootAtFromAbsorbedSubmodule(t *testing.T) {
+	testutil.RequireGit(t)
+	dir := testutil.ItestDir(t)
+	source := filepath.Join(dir, "source")
+	superproject := filepath.Join(dir, "superproject")
+	testutil.InitGitRepo(t, source)
+	testutil.InitGitRepo(t, superproject)
+	testutil.RunGit(t, superproject, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "modules/child")
+	submodule := filepath.Join(superproject, "modules", "child")
+
+	info, err := os.Lstat(filepath.Join(submodule, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.IsDir() {
+		t.Fatal("submodule .git is a directory, want an absorbed gitdir pointer")
+	}
+
+	if err := os.Mkdir(filepath.Join(submodule, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := MainRepoRootAt(filepath.Join(submodule, "nested"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canon(t, got) != canon(t, submodule) {
+		t.Errorf("MainRepoRootAt() from submodule = %q, want %q", got, submodule)
+	}
+
+	worktree := filepath.Join(submodule, ".worktrees", "child-feature")
+	if err := AddWorktree(submodule, worktree, "child-feature", true); err != nil {
+		t.Fatal(err)
+	}
+	got, err = MainRepoRootAt(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canon(t, got) != canon(t, submodule) {
+		t.Errorf("MainRepoRootAt() from submodule worktree = %q, want %q", got, submodule)
+	}
+}
+
 func TestMainRepoRootOutsideRepo(t *testing.T) {
 	testutil.RequireGit(t)
 	// See TestRepoRootOutsideRepo: use the OS temp dir, guaranteed repo-free.

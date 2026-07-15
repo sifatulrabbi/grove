@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func runStatusOpenCommand(t *testing.T, command *cobra.Command, args []string) (string, string, error) {
+func runListOpenCommand(t *testing.T, command *cobra.Command, args []string) (string, string, error) {
 	t.Helper()
 	oldStdout, oldStderr := os.Stdout, os.Stderr
 	outR, outW, err := os.Pipe()
@@ -41,43 +41,120 @@ func runStatusOpenCommand(t *testing.T, command *cobra.Command, args []string) (
 	return stdout.String(), stderr.String(), runErr
 }
 
-func TestStatusJSONIncludesInactiveProject(t *testing.T) {
+func TestListJSONUsesGlobalDiscoveryByDefault(t *testing.T) {
 	testutil.RequireGit(t)
 	home := fakeHome(t)
 	repo := filepath.Join(home, "projects", "api")
+	other := filepath.Join(home, "projects", "web")
 	testutil.InitGitRepo(t, repo)
+	testutil.InitGitRepo(t, other)
 	t.Chdir(repo)
 	t.Setenv("PATH", testutil.PathWithoutRealTmux())
 
-	stdout, _, err := runStatusOpenCommand(t, newStatusCmd(), []string{"--json"})
+	stdout, _, err := runListOpenCommand(t, newListCmd(), []string{"--json"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var rows []fleet.Row
 	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
-		t.Fatalf("status JSON %q: %v", stdout, err)
+		t.Fatalf("list JSON %q: %v", stdout, err)
 	}
-	if len(rows) != 1 || rows[0].Repo != "api" || rows[0].Session != nil || rows[0].Agents == nil {
-		t.Fatalf("rows = %+v, want inactive api project with empty agents", rows)
+	if len(rows) != 2 || rows[0].Repo != "api" || rows[1].Repo != "web" || rows[0].Session != nil || rows[0].Agents == nil {
+		t.Fatalf("rows = %+v, want global inactive api and web projects", rows)
 	}
 }
 
-func TestStatusPlainOutputIncludesColumnHeaders(t *testing.T) {
+func TestListPlainOutputUsesVerticalBlocks(t *testing.T) {
 	testutil.RequireGit(t)
 	home := fakeHome(t)
 	repo := filepath.Join(home, "projects", "api")
 	testutil.InitGitRepo(t, repo)
+	worktree := filepath.Join(repo, ".worktrees", "api-fix-auth")
+	testutil.RunGit(t, repo, "worktree", "add", "-q", "-b", "task/fix-auth", worktree)
 	t.Chdir(repo)
 	t.Setenv("PATH", testutil.PathWithoutRealTmux())
 
-	stdout, _, err := runStatusOpenCommand(t, newStatusCmd(), nil)
+	stdout, _, err := runListOpenCommand(t, newListCmd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "PROFILE\tREPOSITORY\tTASK\tBRANCH\tPATH\tSESSION\tAGENTS\n" +
-		"personal\tapi\t-\t-\t" + repo + "\t-\t-\n"
+	want := "Project: api\n" +
+		"  Profile: personal\n" +
+		"  Path: " + repo + "\n" +
+		"  Session: -\n" +
+		"  Agents: -\n\n" +
+		"Worktree: api / fix-auth\n" +
+		"  Profile: personal\n" +
+		"  Branch: task/fix-auth\n" +
+		"  Path: " + worktree + "\n" +
+		"  Session: -\n" +
+		"  Agents: -\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+}
+
+func TestRootRegistersListWithoutStatusAlias(t *testing.T) {
+	commands := make(map[string]bool)
+	for _, command := range newRootCmd().Commands() {
+		commands[command.Name()] = true
+	}
+	if !commands["list"] || commands["status"] {
+		t.Fatalf("commands = %v, want list and no status alias", commands)
+	}
+}
+
+func TestListCurrentFromManagedWorktreeScopesRepository(t *testing.T) {
+	testutil.RequireGit(t)
+	home := fakeHome(t)
+	repo := filepath.Join(home, "projects", "api")
+	other := filepath.Join(home, "projects", "web")
+	testutil.InitGitRepo(t, repo)
+	testutil.InitGitRepo(t, other)
+	worktree := filepath.Join(repo, ".worktrees", "api-fix-auth")
+	testutil.RunGit(t, repo, "worktree", "add", "-q", "-b", "task/fix-auth", worktree)
+	subdir := filepath.Join(worktree, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subdir)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+
+	stdout, _, err := runListOpenCommand(t, newListCmd(), []string{"--current", "--json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []fleet.Row
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Path != repo || rows[1].Path != worktree {
+		t.Fatalf("rows = %+v, want only api project and managed worktree", rows)
+	}
+}
+
+func TestListCurrentOutsideGitReturnsClearError(t *testing.T) {
+	fakeHome(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+
+	_, _, err := runListOpenCommand(t, newListCmd(), []string{"--current"})
+	if err == nil || !strings.Contains(err.Error(), "requires being inside a Git repository") {
+		t.Fatalf("error = %v, want clear outside-Git error", err)
+	}
+}
+
+func TestListEmptyOutputIsSensible(t *testing.T) {
+	fakeHome(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+
+	stdout, _, err := runListOpenCommand(t, newListCmd(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout != "No projects or worktrees found.\n" {
+		t.Fatalf("stdout = %q", stdout)
 	}
 }
 
@@ -89,7 +166,7 @@ func TestOpenCreatesMissingSessionThenAttachesExactly(t *testing.T) {
 	fake := testutil.NewFakeTmux(t)
 	t.Setenv("TMUX", "")
 
-	_, stderr, err := runStatusOpenCommand(t, newOpenCmd(), []string{"api"})
+	_, stderr, err := runListOpenCommand(t, newOpenCmd(), []string{"api"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +202,7 @@ func TestOpenInsideTmuxSwitchesExactExistingSession(t *testing.T) {
 	}
 	t.Setenv("TMUX", "/tmp/fake-client")
 
-	_, _, err := runStatusOpenCommand(t, newOpenCmd(), []string{"api"})
+	_, _, err := runListOpenCommand(t, newOpenCmd(), []string{"api"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +229,7 @@ func TestOpenReconcilesExistingPartialSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := runStatusOpenCommand(t, newOpenCmd(), []string{"api"})
+	_, _, err := runListOpenCommand(t, newOpenCmd(), []string{"api"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +248,7 @@ func TestOpenReconcilesExistingPartialSession(t *testing.T) {
 }
 
 func TestOpenGrammarRejectsExtraWords(t *testing.T) {
-	_, _, err := runStatusOpenCommand(t, newOpenCmd(), []string{"api", "at", "work", "extra"})
+	_, _, err := runListOpenCommand(t, newOpenCmd(), []string{"api", "at", "work", "extra"})
 	if err == nil || !strings.Contains(err.Error(), "unexpected \"extra\"") {
 		t.Fatalf("error = %v", err)
 	}
