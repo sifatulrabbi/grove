@@ -4,7 +4,7 @@ Grove separates workspace preparation from agent launching:
 
 ```sh
 grove work on fix-auth
-grove launch opencode with "opencode run" on fix-auth to "fix the redirect loop"
+grove launch opencode with "opencode run" on fix-auth
 ```
 
 `new` and `work` never start an agent. Profiles and templates never select one. This makes it natural to prepare a workspace without an agent, or use several agents on the same work under separate `agent-*` tmux windows.
@@ -68,11 +68,13 @@ The profile is inferred from the current repository; `at PROFILE` overrides it. 
 
 This command also never launches an agent.
 
-### `grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to MESSAGE [--json]`
+### `grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] [to MESSAGE] [--json]`
 
 Explicitly launch the chosen agent in an existing Grove project or task workspace.
 
 ```sh
+grove launch codex on fix-auth
+grove launch opencode with "opencode --resume" on fix-auth
 grove launch codex on fix-auth to "implement the redirect fix"
 grove launch opencode with "opencode run" on fix-auth to "triage the PRs"
 grove launch claude-fable on fix-auth to "review the change"
@@ -87,7 +89,7 @@ grove launch codex to "inspect this project"
 
 `on TARGET` first resolves a task in the current repository, then a project in the profile fleet. Use `at PROFILE` to disambiguate same-named projects. `at` requires an explicit `on` target.
 
-The agent name is a validated, stable identity for the `agent-<agent-name>` window and status reporting. By default it is also the command resolved inside the target tmux shell. Use `with COMMAND` to provide any shell command prefix, including flags; Grove appends the message as one safely single-quoted argument. Grove checks that the pane is idle and refuses to type over a busy process. Different agent names therefore use different windows:
+The agent name is a validated, stable identity for the `agent-<agent-name>` window and list reporting. By default it is also the command resolved inside the target tmux shell. Use `with COMMAND` to provide any shell command, including flags. `to MESSAGE` is optional; when present, Grove appends it as one safely single-quoted argument. With no message, Grove launches only the default agent command or the exact command supplied with `with`. Grove checks that the pane is idle and refuses to type over a busy process. Different agent names therefore use different windows:
 
 ```text
 agent-codex
@@ -96,11 +98,11 @@ agent-claude-fable
 
 There is no default agent and no agent setting in profiles or templates.
 
-### `grove status [--json]`
+### `grove list [--current] [--json]`
 
-Show projects and managed worktrees across configured profile roots, including live sessions and discovered `agent-*` windows. The plain format is tab-separated and begins with these columns: `PROFILE`, `REPOSITORY`, `TASK`, `BRANCH`, `PATH`, `SESSION`, and `AGENTS`. `--json` returns structured fleet rows.
+Show projects and managed worktrees, including live sessions and discovered `agent-*` windows. The plain format uses vertical item blocks with labeled details so it remains readable in narrow terminals. `--json` returns structured fleet rows with the same fields.
 
-Scanning is bounded to direct repository children of profile roots plus the current repository. Grove does not use a daemon or state database.
+By default, scanning is global and bounded to direct repository children of profile roots plus the current repository. Use `--current` to include only the enclosing Git repository and its managed worktrees. Current-repository detection works from the main checkout, its subdirectories, and linked worktrees; outside a Git repository, `--current` returns an error. Grove does not use a daemon or state database.
 
 ### `grove open NAME [at PROFILE]`
 
