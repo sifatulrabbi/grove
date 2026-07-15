@@ -47,11 +47,25 @@ type Target struct {
 	Session string
 }
 
+// ScanOptions controls inventory discovery. The default preserves the global
+// scan used by commands that resolve targets across repositories.
+type ScanOptions struct {
+	CurrentOnly bool
+}
+
 // Scan builds a complete project/worktree inventory from configured roots.
 func Scan(cfg config.Config, cwd string) ([]Row, error) {
+	return ScanWithOptions(cfg, cwd, ScanOptions{})
+}
+
+// ScanWithOptions builds a project/worktree inventory with explicit discovery
+// options.
+func ScanWithOptions(cfg config.Config, cwd string, options ScanOptions) ([]Row, error) {
 	currentRoot := ""
 	if root, err := gitx.MainRepoRootAt(cwd); err == nil {
 		currentRoot = filepath.Clean(root)
+	} else if options.CurrentOnly {
+		return nil, fmt.Errorf("current scan requires being inside a Git repository: %v", err)
 	}
 
 	type discoveredRepo struct {
@@ -59,38 +73,43 @@ func Scan(cfg config.Config, cwd string) ([]Row, error) {
 		profile string
 	}
 	reposByPath := make(map[string]discoveredRepo)
-	profileNames := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		profileNames = append(profileNames, name)
-	}
-	sort.Strings(profileNames)
-	for _, profileName := range profileNames {
-		profile := cfg.Profiles[profileName]
-		entries, err := os.ReadDir(profile.Root)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("scan profile %s at %s: %v", profileName, profile.Root, err)
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			path := filepath.Join(profile.Root, entry.Name())
-			if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
-				continue
-			}
-			clean := filepath.Clean(path)
-			if _, exists := reposByPath[clean]; !exists {
-				reposByPath[clean] = discoveredRepo{path: clean, profile: profileName}
-			}
-		}
-	}
-
-	if currentRoot != "" && !withinAnyProfileRoot(cfg, currentRoot) {
+	if options.CurrentOnly {
 		profile := cfg.Resolve(currentRoot)
 		reposByPath[currentRoot] = discoveredRepo{path: currentRoot, profile: profile.Name}
+	} else {
+		profileNames := make([]string, 0, len(cfg.Profiles))
+		for name := range cfg.Profiles {
+			profileNames = append(profileNames, name)
+		}
+		sort.Strings(profileNames)
+		for _, profileName := range profileNames {
+			profile := cfg.Profiles[profileName]
+			entries, err := os.ReadDir(profile.Root)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("scan profile %s at %s: %v", profileName, profile.Root, err)
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				path := filepath.Join(profile.Root, entry.Name())
+				if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+					continue
+				}
+				clean := filepath.Clean(path)
+				if _, exists := reposByPath[clean]; !exists {
+					reposByPath[clean] = discoveredRepo{path: clean, profile: profileName}
+				}
+			}
+		}
+
+		if currentRoot != "" {
+			profile := cfg.Resolve(currentRoot)
+			reposByPath[currentRoot] = discoveredRepo{path: currentRoot, profile: profile.Name}
+		}
 	}
 
 	repos := make([]discoveredRepo, 0, len(reposByPath))
@@ -194,17 +213,6 @@ func inspectAgents(session string) ([]Agent, error) {
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Name < agents[j].Name })
 	return agents, nil
-}
-
-func withinAnyProfileRoot(cfg config.Config, path string) bool {
-	path = filepath.Clean(path)
-	for _, profile := range cfg.Profiles {
-		rel, err := filepath.Rel(filepath.Clean(profile.Root), path)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
 }
 
 // ResolveTarget gives a current-repo task precedence, then resolves a project

@@ -11,18 +11,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newStatusCmd() *cobra.Command {
+func newListCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "status",
+		Use:   "list",
 		Short: "Show projects, worktrees, sessions, and agents",
 		Args:  cobra.NoArgs,
-		RunE:  runStatus,
+		RunE:  runList,
 	}
 	c.Flags().Bool("json", false, "print the fleet as JSON")
+	c.Flags().Bool("current", false, "show only the current repository and its managed worktrees")
 	return c
 }
 
-func runStatus(cmd *cobra.Command, _ []string) error {
+func runList(cmd *cobra.Command, _ []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -31,7 +32,8 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := fleet.Scan(cfg, cwd)
+	currentOnly, _ := cmd.Flags().GetBool("current")
+	rows, err := fleet.ScanWithOptions(cfg, cwd, fleet.ScanOptions{CurrentOnly: currentOnly})
 	if err != nil {
 		return err
 	}
@@ -42,8 +44,11 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(rows)
 	}
-	fmt.Fprintln(os.Stdout, "PROFILE\tREPOSITORY\tTASK\tBRANCH\tPATH\tSESSION\tAGENTS")
-	for _, row := range rows {
+	if len(rows) == 0 {
+		fmt.Fprintln(os.Stdout, "No projects or worktrees found.")
+		return nil
+	}
+	for i, row := range rows {
 		title, branch, session := "-", "-", "-"
 		if row.Title != nil {
 			title = *row.Title
@@ -54,8 +59,19 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 		if row.Session != nil {
 			session = *row.Session
 		}
-		fmt.Fprintf(os.Stdout, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			row.Profile, row.Repo, title, branch, row.Path, session, formatAgents(row.Agents))
+		if i > 0 {
+			fmt.Fprintln(os.Stdout)
+		}
+		if row.Title == nil {
+			fmt.Fprintf(os.Stdout, "Project: %s\n", row.Repo)
+		} else {
+			fmt.Fprintf(os.Stdout, "Worktree: %s / %s\n", row.Repo, title)
+		}
+		fmt.Fprintf(os.Stdout, "  Profile: %s\n", row.Profile)
+		if row.Title != nil {
+			fmt.Fprintf(os.Stdout, "  Branch: %s\n", branch)
+		}
+		fmt.Fprintf(os.Stdout, "  Path: %s\n  Session: %s\n  Agents: %s\n", row.Path, session, formatAgents(row.Agents))
 	}
 	return nil
 }

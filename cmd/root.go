@@ -24,7 +24,7 @@ func newRootCmd() *cobra.Command {
 			"  grove new NAME at PROFILE   create and prepare a project workspace\n" +
 			"  grove work on TASK          create or adopt a task branch and workspace\n" +
 			"  grove launch AGENT ...      explicitly launch an agent in a workspace\n" +
-			"  grove status                show the project and worktree fleet\n" +
+			"  grove list                  show the project and worktree fleet\n" +
 			"  grove config show           inspect resolved workspace configuration\n" +
 			"  grove usage                 show the complete usage guide\n" +
 			"  grove skill install         install grove's agent skill",
@@ -34,7 +34,7 @@ func newRootCmd() *cobra.Command {
 	c.AddCommand(newNewCmd())
 	c.AddCommand(newWorkCmd())
 	c.AddCommand(newLaunchCmd())
-	c.AddCommand(newStatusCmd())
+	c.AddCommand(newListCmd())
 	c.AddCommand(newOpenCmd())
 	c.AddCommand(newFinishCmd())
 	c.AddCommand(newPublishCmd())

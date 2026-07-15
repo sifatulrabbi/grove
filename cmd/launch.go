@@ -17,10 +17,11 @@ import (
 
 func newLaunchCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   `launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to "MESSAGE"`,
+		Use:   `launch AGENT [with COMMAND] [on TARGET] [at PROFILE] [to "MESSAGE"]`,
 		Short: "Launch an explicitly selected agent in an existing workspace",
-		Example: `  grove launch codex on fix-auth to "implement the fix"
-  grove launch opencode with "opencode run" on fix-auth to "triage the PRs"`,
+		Example: `  grove launch codex on fix-auth
+  grove launch opencode with "opencode run" on fix-auth
+  grove launch codex on fix-auth to "implement the fix"`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: runLaunch,
 	}
@@ -42,9 +43,9 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	message, ok := values["to"]
-	if !ok || strings.TrimSpace(message) == "" {
-		return fmt.Errorf(`launch: "to" MESSAGE is required`)
+	message := values["to"]
+	if _, explicit := values["to"]; explicit && strings.TrimSpace(message) == "" {
+		return fmt.Errorf(`launch: "to" MESSAGE must not be blank`)
 	}
 	command := ""
 	if value, explicit := values["with"]; explicit {

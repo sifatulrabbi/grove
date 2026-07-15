@@ -116,7 +116,9 @@ func TestBuildLaunchLine(t *testing.T) {
 		want    string
 	}{
 		{name: "default style", agent: "codex", message: "hello", want: "if command -v codex >/dev/null 2>&1; then codex 'hello'; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
+		{name: "default without message", agent: "codex", want: "if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
 		{name: "OpenCode", agent: "opencode", command: "opencode run", message: "triage the PRs", want: "opencode run 'triage the PRs'"},
+		{name: "custom command without message", agent: "opencode", command: "opencode run --resume", want: "opencode run --resume"},
 		{name: "arbitrary flags", agent: "reviewer", command: "my-agent --mode review", message: "review this", want: "my-agent --mode review 'review this'"},
 		{name: "message quote safety", agent: "opencode", command: "opencode run", message: `review the user's $PATH; echo unsafe`, want: `opencode run 'review the user'\''s $PATH; echo unsafe'`},
 	}
@@ -126,6 +128,29 @@ func TestBuildLaunchLine(t *testing.T) {
 				t.Fatalf("buildLaunchLine() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLaunchAllowsMissingMessage(t *testing.T) {
+	state := testutil.NewFakeTmux(t)
+	dir := t.TempDir()
+	if err := tmuxx.CreateSession("proj-api-fix", dir, []string{"shell"}); err != nil {
+		t.Fatal(err)
+	}
+	clearFakeLog(t, state)
+
+	if _, err := Launch(Options{Agent: "opencode", Command: "opencode run --resume", Session: "proj-api-fix", WorkingDir: dir}); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	var got string
+	for _, line := range state.Lines(t) {
+		if strings.HasPrefix(line, "send-keys ") && strings.Contains(line, " -l ") {
+			got = line
+			break
+		}
+	}
+	if want := "send-keys -t =proj-api-fix:=agent-opencode -l opencode run --resume"; got != want {
+		t.Errorf("send-keys line = %q, want %q", got, want)
 	}
 }
 

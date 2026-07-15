@@ -7,8 +7,8 @@ Its command language is intentionally compact:
 ```sh
 grove new ledger at personal with go
 grove work on fix-auth to "fix the redirect loop"
-grove launch opencode with "opencode run" on fix-auth to "implement the fix"
-grove status
+grove launch opencode with "opencode run" on fix-auth
+grove list --current
 grove finish fix-auth
 ```
 
@@ -30,8 +30,8 @@ The second command installs Grove's bundled agent skill for Claude Code and othe
 ```text
 grove new NAME at PROFILE [with TEMPLATE] [to GOAL]
 grove work [on] TASK [to GOAL] [at PROFILE] [--branch BRANCH] [--dry-run]
-grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to MESSAGE
-grove status
+grove launch AGENT [with COMMAND] [on TARGET] [at PROFILE] [to MESSAGE]
+grove list [--current]
 grove open NAME [at PROFILE]
 grove finish TASK [--force]
 grove publish [--public | --private]
@@ -56,6 +56,8 @@ grove work on review-auth --branch nahiyan/fix-auth
 grove work on review-auth --branch nahiyan/fix-auth --dry-run
 
 # Different agents in separate windows of the same workspace
+grove launch codex on fix-auth
+grove launch opencode with "opencode --resume" on fix-auth
 grove launch codex on fix-auth to "implement the fix"
 grove launch opencode with "opencode run" on fix-auth to "triage the PRs"
 grove launch claude-fable on fix-auth to "review the implementation"
@@ -64,7 +66,9 @@ grove launch claude-fable on fix-auth to "review the implementation"
 grove launch codex to "run the tests and explain any failures"
 ```
 
-Each selected agent identity gets a dedicated `agent-<name>` tmux window. The command defaults to that identity; `with COMMAND` supplies an arbitrary shell command prefix and Grove safely appends the message as one argument. Grove refuses to type into a busy agent window.
+Each selected agent identity gets a dedicated `agent-<name>` tmux window. The command defaults to that identity; `with COMMAND` supplies an arbitrary shell command. `to MESSAGE` is optional, and when present Grove safely appends the message as one argument. Grove refuses to type into a busy agent window.
+
+`grove list` shows the global project fleet in narrow, vertical item blocks. Use `grove list --current` inside a Git checkout, subdirectory, or linked worktree to show only that repository and its managed worktrees. `--json` preserves the structured fleet output.
 
 `grove work --branch` fetches the exact upstream branch before preparing the worktree. It creates a tracking local branch when needed, safely fast-forwards a behind local branch, and refuses missing, ahead, diverged, or already-checked-out branches. Without `--branch`, Grove warns about same-leaf branches under other namespaces instead of silently creating a plausible but unrelated fork; `--force-new-branch` is the explicit override.
 

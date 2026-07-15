@@ -73,11 +73,35 @@ root = "~/projects"
 	}
 }
 
-func TestLaunchRequiresMessage(t *testing.T) {
+func TestLaunchWithoutMessageSendsAgentCommandOnly(t *testing.T) {
+	home := fakeHome(t)
+	root := filepath.Join(home, "projects", "api")
+	testutil.InitGitRepo(t, root)
+	writeConfig(t, home, `
+default_profile = "personal"
+[profiles.personal]
+root = "~/projects"
+`)
+	fake := testutil.NewFakeTmux(t)
+	t.Chdir(root)
+
 	cmd := newLaunchCmd()
 	cmd.SetArgs([]string{"codex", "on", "api"})
+	_, stderr, err := captureCommandIO(t, cmd.Execute)
+	if err != nil {
+		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
+	}
+	want := "send-keys -t =proj-api:=agent-codex -l if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"
+	if got := launchSendKeysLine(t, fake.Lines(t)); got != want {
+		t.Errorf("send-keys line = %q, want %q", got, want)
+	}
+}
+
+func TestLaunchRejectsBlankExplicitMessage(t *testing.T) {
+	cmd := newLaunchCmd()
+	cmd.SetArgs([]string{"codex", "to", ""})
 	_, _, err := captureCommandIO(t, cmd.Execute)
-	if err == nil || !strings.Contains(err.Error(), `"to" MESSAGE is required`) {
+	if err == nil || !strings.Contains(err.Error(), `"to" MESSAGE must not be blank`) {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -130,6 +154,40 @@ root = "~/projects"
 	}
 }
 
+func TestLaunchCustomCommandWithoutMessageIsSentExactly(t *testing.T) {
+	home := fakeHome(t)
+	root := filepath.Join(home, "projects", "api")
+	testutil.InitGitRepo(t, root)
+	writeConfig(t, home, `
+default_profile = "personal"
+[profiles.personal]
+root = "~/projects"
+`)
+	fake := testutil.NewFakeTmux(t)
+	t.Chdir(root)
+
+	cmd := newLaunchCmd()
+	cmd.SetArgs([]string{"opencode", "with", "opencode run --resume", "on", "api"})
+	_, stderr, err := captureCommandIO(t, cmd.Execute)
+	if err != nil {
+		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
+	}
+	if got, want := launchSendKeysLine(t, fake.Lines(t)), "send-keys -t =proj-api:=agent-opencode -l opencode run --resume"; got != want {
+		t.Errorf("send-keys line = %q, want %q", got, want)
+	}
+}
+
+func launchSendKeysLine(t *testing.T, lines []string) string {
+	t.Helper()
+	for _, line := range lines {
+		if strings.HasPrefix(line, "send-keys ") && strings.Contains(line, " -l ") {
+			return line
+		}
+	}
+	t.Fatalf("tmux calls did not include a literal send-keys invocation: %q", lines)
+	return ""
+}
+
 func TestLaunchRejectsBlankExplicitCommand(t *testing.T) {
 	cmd := newLaunchCmd()
 	cmd.SetArgs([]string{"opencode", "with", " \t ", "to", "triage"})
@@ -142,8 +200,9 @@ func TestLaunchRejectsBlankExplicitCommand(t *testing.T) {
 func TestLaunchHelpDocumentsCustomCommand(t *testing.T) {
 	help := newLaunchCmd().UsageString()
 	for _, want := range []string{
-		`launch AGENT [with COMMAND] [on TARGET] [at PROFILE] to "MESSAGE"`,
-		`grove launch opencode with "opencode run" on fix-auth to "triage the PRs"`,
+		`launch AGENT [with COMMAND] [on TARGET] [at PROFILE] [to "MESSAGE"]`,
+		`grove launch opencode with "opencode run" on fix-auth`,
+		`grove launch codex on fix-auth to "implement the fix"`,
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("launch help missing %q:\n%s", want, help)

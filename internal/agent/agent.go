@@ -53,9 +53,6 @@ func Launch(opts Options) (Result, error) {
 	if err := ValidateName(opts.Agent); err != nil {
 		return Result{}, err
 	}
-	if strings.TrimSpace(opts.Message) == "" {
-		return Result{}, fmt.Errorf("launch message must not be empty")
-	}
 	if opts.Command != "" && strings.TrimSpace(opts.Command) == "" {
 		return Result{}, fmt.Errorf("launch command must not be blank")
 	}
@@ -112,12 +109,19 @@ func Launch(opts Options) (Result, error) {
 }
 
 func buildLaunchLine(agentName, command, message string) string {
-	quotedMessage := tmuxx.ShellSingleQuote(message)
 	if command != "" {
-		return command + " " + quotedMessage
+		if message == "" {
+			return command
+		}
+		return command + " " + tmuxx.ShellSingleQuote(message)
 	}
 
 	quotedName := tmuxx.ShellSingleQuote(agentName)
+	if message == "" {
+		return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s; else printf 'grove: agent %%s not found\\n' %s; fi",
+			agentName, agentName, quotedName)
+	}
+	quotedMessage := tmuxx.ShellSingleQuote(message)
 	return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s %s; else printf 'grove: agent %%s not found\\n' %s; fi",
 		agentName, agentName, quotedMessage, quotedName)
 }

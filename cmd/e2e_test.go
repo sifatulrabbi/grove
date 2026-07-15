@@ -318,7 +318,7 @@ visibility = "private"
 		t.Fatalf("tmux calls missing literal launch message:\n%s", tmuxCalls)
 	}
 
-	stdout, _ = run(project, "status", "--json")
+	stdout, _ = run(project, "list", "--json")
 	var inventory []struct {
 		Repo          string        `json:"repo"`
 		Session       *string       `json:"session"`
@@ -326,13 +326,13 @@ visibility = "private"
 		Agents        []fleet.Agent `json:"agents"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &inventory); err != nil {
-		t.Fatalf("status JSON = %q: %v", stdout, err)
+		t.Fatalf("list JSON = %q: %v", stdout, err)
 	}
 	if len(inventory) != 1 || inventory[0].Repo != "api" || inventory[0].Session == nil || *inventory[0].Session != "proj-api" || !inventory[0].SessionActive {
-		t.Fatalf("status inventory = %+v", inventory)
+		t.Fatalf("list inventory = %+v", inventory)
 	}
 	if len(inventory[0].Agents) != 1 || inventory[0].Agents[0].Name != "codex" {
-		t.Fatalf("status agents = %+v, want codex", inventory[0].Agents)
+		t.Fatalf("list agents = %+v, want codex", inventory[0].Agents)
 	}
 
 	// `new` deliberately leaves an unborn repository; set only local identity

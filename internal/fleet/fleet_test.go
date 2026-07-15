@@ -137,6 +137,64 @@ func TestScanWithNoTmuxStillListsEveryProject(t *testing.T) {
 	}
 }
 
+func TestScanIncludesNestedCurrentRepository(t *testing.T) {
+	testutil.RequireGit(t)
+	root := t.TempDir()
+	direct := filepath.Join(root, "direct")
+	nested := filepath.Join(root, "team", "api")
+	testutil.InitGitRepo(t, direct)
+	testutil.InitGitRepo(t, nested)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+
+	rows, err := Scan(testFleetConfig(root, filepath.Join(t.TempDir(), "missing")), nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Path != nested || rows[1].Path != direct {
+		t.Fatalf("rows = %+v, want nested current repository plus direct child", rows)
+	}
+}
+
+func TestScanCurrentScopesMainSubdirectoryAndManagedWorktree(t *testing.T) {
+	testutil.RequireGit(t)
+	base := testutil.ItestDir(t)
+	root := filepath.Join(base, "projects")
+	repo := filepath.Join(root, "api")
+	other := filepath.Join(root, "web")
+	testutil.InitGitRepo(t, repo)
+	testutil.InitGitRepo(t, other)
+	worktree := filepath.Join(repo, ".worktrees", "api-fix-auth")
+	testutil.RunGit(t, repo, "worktree", "add", "-q", "-b", "task/fix-auth", worktree)
+	mainSubdir := filepath.Join(repo, "internal", "service")
+	worktreeSubdir := filepath.Join(worktree, "internal", "service")
+	for _, dir := range []string{mainSubdir, worktreeSubdir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	cfg := testFleetConfig(root, filepath.Join(base, "work"))
+
+	for _, cwd := range []string{repo, mainSubdir, worktree, worktreeSubdir} {
+		rows, err := ScanWithOptions(cfg, cwd, ScanOptions{CurrentOnly: true})
+		if err != nil {
+			t.Fatalf("cwd %s: %v", cwd, err)
+		}
+		if len(rows) != 2 || rows[0].Path != repo || rows[1].Path != worktree {
+			t.Errorf("cwd %s: rows = %+v, want api project and managed worktree only", cwd, rows)
+		}
+	}
+}
+
+func TestScanCurrentOutsideGitReturnsClearError(t *testing.T) {
+	testutil.RequireGit(t)
+	t.Setenv("PATH", testutil.PathWithoutRealTmux())
+	_, err := ScanWithOptions(testFleetConfig(t.TempDir(), t.TempDir()), t.TempDir(), ScanOptions{CurrentOnly: true})
+	if err == nil || !strings.Contains(err.Error(), "requires being inside a Git repository") {
+		t.Fatalf("error = %v, want clear outside-Git error", err)
+	}
+}
+
 func TestResolveTargetCurrentTaskThenQualifiedProject(t *testing.T) {
 	testutil.RequireGit(t)
 	base := t.TempDir()
