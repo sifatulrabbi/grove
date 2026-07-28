@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sifatulrabbi/grove/internal/tmuxx"
 )
@@ -100,6 +101,24 @@ func Launch(opts Options) (Result, error) {
 	}
 	if err := tmuxx.SendEnter(target); err != nil {
 		return Result{}, err
+	}
+	const (
+		startWait     = 2 * time.Second
+		startInterval = 50 * time.Millisecond
+	)
+	deadline := time.Now().Add(startWait)
+	for {
+		paneCommand, err = tmuxx.PaneCurrentCommand(target)
+		if err != nil {
+			return Result{}, err
+		}
+		if !tmuxx.IsShell(paneCommand) {
+			break
+		}
+		if time.Now().After(deadline) {
+			return Result{}, fmt.Errorf("agent %q did not start in %s (pane remained at %q)", opts.Agent, target, paneCommand)
+		}
+		time.Sleep(startInterval)
 	}
 	fmt.Fprintf(errOut, "launched %s in %s\n", opts.Agent, target)
 	return Result{

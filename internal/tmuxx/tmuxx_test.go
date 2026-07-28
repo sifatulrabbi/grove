@@ -223,6 +223,37 @@ func TestSendKeysLiteralAndEnter(t *testing.T) {
 	assertLines(t, ft.Lines(t), want)
 }
 
+func TestSendKeysLiteralChunksLongUTF8Input(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	line := strings.Repeat("word—", 300)
+	if len([]byte(line)) <= 1024 {
+		t.Fatal("test input must exceed tmux's 1024-byte send-keys limit")
+	}
+
+	if err := SendKeysLiteral("proj-x:agent-claude", line); err != nil {
+		t.Fatalf("SendKeysLiteral() error = %v", err)
+	}
+
+	const prefix = "send-keys -t =proj-x:=agent-claude -l "
+	var chunks []string
+	for _, call := range ft.Lines(t) {
+		if !strings.HasPrefix(call, prefix) {
+			continue
+		}
+		chunk := strings.TrimPrefix(call, prefix)
+		if len([]byte(chunk)) > 1024 {
+			t.Errorf("send-keys chunk is %d bytes, want at most 1024", len([]byte(chunk)))
+		}
+		chunks = append(chunks, chunk)
+	}
+	if len(chunks) < 2 {
+		t.Fatalf("send-keys calls = %d, want multiple chunks for %d-byte input", len(chunks), len([]byte(line)))
+	}
+	if got := strings.Join(chunks, ""); got != line {
+		t.Errorf("reassembled input differs from original: got %d bytes, want %d", len([]byte(got)), len([]byte(line)))
+	}
+}
+
 func TestPaneOperationsTargetSessionAndWindowExactly(t *testing.T) {
 	ft := testutil.NewFakeTmux(t)
 	if _, err := PaneCurrentCommand("proj-api:agent-codex"); err != nil {

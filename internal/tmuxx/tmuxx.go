@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrNotInstalled is returned when the tmux binary cannot be found.
@@ -93,11 +94,27 @@ func CapturePane(target string) (string, error) {
 }
 
 // SendKeysLiteral sends s to target as literal text (`send-keys -l`), so tmux
-// does not interpret any word as a key name. Callers send a separate Enter via
-// SendEnter to submit the line. The "=" exact-match prefix guards against
-// typing into a prefix-colliding session's window.
+// does not interpret any word as a key name. Long input is split below tmux's
+// 1024-byte argument limit without breaking UTF-8 characters. Callers send a
+// separate Enter via SendEnter to submit the line. The "=" exact-match prefix
+// guards against typing into a prefix-colliding session's window.
 func SendKeysLiteral(target, s string) error {
-	return tmux("send-keys", "-t", exactTarget(target), "-l", s)
+	const maxChunkBytes = 1000
+	target = exactTarget(target)
+	if s == "" {
+		return tmux("send-keys", "-t", target, "-l", s)
+	}
+	for len(s) > 0 {
+		end := min(len(s), maxChunkBytes)
+		for end < len(s) && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if err := tmux("send-keys", "-t", target, "-l", s[:end]); err != nil {
+			return err
+		}
+		s = s[end:]
+	}
+	return nil
 }
 
 // SendEnter sends a single Enter key press to target (submitting a line

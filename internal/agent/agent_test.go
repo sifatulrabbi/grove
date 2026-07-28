@@ -60,6 +60,57 @@ func TestLaunchCreatesDedicatedWindowAndQuotesMessage(t *testing.T) {
 	}
 }
 
+func TestLaunchSendsCompleteLongUTF8Message(t *testing.T) {
+	state := testutil.NewFakeTmux(t)
+	dir := t.TempDir()
+	if err := tmuxx.CreateSession("proj-api-fix", dir, []string{"shell"}); err != nil {
+		t.Fatal(err)
+	}
+	clearFakeLog(t, state)
+	message := strings.Repeat("review—", 200)
+
+	if _, err := Launch(Options{Agent: "claude", Message: message, Session: "proj-api-fix", WorkingDir: dir}); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+
+	const prefix = "send-keys -t =proj-api-fix:=agent-claude -l "
+	var chunks []string
+	for _, call := range state.Lines(t) {
+		if strings.HasPrefix(call, prefix) {
+			chunks = append(chunks, strings.TrimPrefix(call, prefix))
+		}
+	}
+	want := buildLaunchLine("claude", "", message)
+	if len(chunks) < 2 {
+		t.Fatalf("literal send-keys calls = %d, want multiple calls for %d-byte launch line", len(chunks), len([]byte(want)))
+	}
+	if got := strings.Join(chunks, ""); got != want {
+		t.Errorf("reassembled launch line differs: got %d bytes, want %d", len([]byte(got)), len([]byte(want)))
+	}
+}
+
+func TestLaunchDoesNotReportSuccessWhenPaneRemainsShell(t *testing.T) {
+	state := testutil.NewFakeTmux(t)
+	dir := t.TempDir()
+	if err := tmuxx.CreateSession("proj-api-fix", dir, []string{"shell"}); err != nil {
+		t.Fatal(err)
+	}
+	state.SetPaneCommand(t, "zsh")
+	clearFakeLog(t, state)
+
+	var log bytes.Buffer
+	result, err := Launch(Options{Agent: "claude", Message: "review", Session: "proj-api-fix", WorkingDir: dir, Err: &log})
+	if err == nil || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("Launch() error = %v, want did-not-start error", err)
+	}
+	if result.Submitted {
+		t.Fatalf("result = %#v, want Submitted false", result)
+	}
+	if strings.Contains(log.String(), "launched") {
+		t.Fatalf("log reported successful launch: %q", log.String())
+	}
+}
+
 func TestLaunchRefusesBusySameAgentWindow(t *testing.T) {
 	state := testutil.NewFakeTmux(t)
 	if err := tmuxx.CreateSession("proj-api-fix", t.TempDir(), []string{"agent-codex"}); err != nil {
@@ -85,9 +136,6 @@ func TestLaunchAllowsDifferentAgentWindows(t *testing.T) {
 	if err := tmuxx.CreateSession("proj-api-fix", dir, []string{"agent-codex"}); err != nil {
 		t.Fatal(err)
 	}
-	// The fake reports one pane command globally; same-agent busy refusal is
-	// covered above, while this case proves a distinct window is selected.
-	state.SetPaneCommand(t, "zsh")
 	clearFakeLog(t, state)
 
 	result, err := Launch(Options{Agent: "claude-fable", Message: "review", Session: "proj-api-fix", WorkingDir: dir})
