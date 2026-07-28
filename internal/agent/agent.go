@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"regexp"
@@ -14,6 +15,8 @@ import (
 )
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+const launchAckOption = "@grove_launch_ack"
 
 // Options describes one explicit agent launch.
 type Options struct {
@@ -95,7 +98,14 @@ func Launch(opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("agent %q is already busy in %s (pane command %q)", opts.Agent, target, paneCommand)
 	}
 
-	line := buildLaunchLine(opts.Agent, opts.Command, opts.Message)
+	ack, err := newLaunchAck()
+	if err != nil {
+		return Result{}, err
+	}
+	if err := tmuxx.ClearPaneOption(target, launchAckOption); err != nil {
+		return Result{}, err
+	}
+	line := buildAcknowledgedLaunchLine(ack, buildLaunchLine(opts.Agent, opts.Command, opts.Message))
 	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
 		return Result{}, err
 	}
@@ -108,15 +118,15 @@ func Launch(opts Options) (Result, error) {
 	)
 	deadline := time.Now().Add(startWait)
 	for {
-		paneCommand, err = tmuxx.PaneCurrentCommand(target)
+		got, err := tmuxx.PaneOption(target, launchAckOption)
 		if err != nil {
 			return Result{}, err
 		}
-		if !tmuxx.IsShell(paneCommand) {
+		if got == ack {
 			break
 		}
 		if time.Now().After(deadline) {
-			return Result{}, fmt.Errorf("agent %q did not start in %s (pane remained at %q)", opts.Agent, target, paneCommand)
+			return Result{}, fmt.Errorf("agent %q launch was not acknowledged in %s", opts.Agent, target)
 		}
 		time.Sleep(startInterval)
 	}
@@ -125,6 +135,18 @@ func Launch(opts Options) (Result, error) {
 		Agent: opts.Agent, Session: opts.Session, Window: window,
 		WindowCreated: created, Submitted: true,
 	}, nil
+}
+
+func newLaunchAck() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", fmt.Errorf("create launch acknowledgement: %w", err)
+	}
+	return fmt.Sprintf("%x", value[:]), nil
+}
+
+func buildAcknowledgedLaunchLine(ack, launchLine string) string {
+	return fmt.Sprintf("tmux set-option -p -t \"$TMUX_PANE\" %s %s && %s", launchAckOption, ack, launchLine)
 }
 
 func buildLaunchLine(agentName, command, message string) string {

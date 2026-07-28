@@ -6,6 +6,7 @@ package tmuxx
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -100,21 +101,37 @@ func CapturePane(target string) (string, error) {
 // guards against typing into a prefix-colliding session's window.
 func SendKeysLiteral(target, s string) error {
 	const maxChunkBytes = 1000
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("send literal keys: input is not valid UTF-8")
+	}
 	target = exactTarget(target)
 	if s == "" {
-		return tmux("send-keys", "-t", target, "-l", s)
+		return tmux("send-keys", "-t", target, "-l", "--", s)
 	}
 	for len(s) > 0 {
 		end := min(len(s), maxChunkBytes)
 		for end < len(s) && !utf8.RuneStart(s[end]) {
 			end--
 		}
-		if err := tmux("send-keys", "-t", target, "-l", s[:end]); err != nil {
+		if err := tmux("send-keys", "-t", target, "-l", "--", s[:end]); err != nil {
 			return err
 		}
 		s = s[end:]
 	}
 	return nil
+}
+
+// ClearPaneOption removes a pane-scoped tmux user option. Missing options are
+// ignored so callers can safely clear stale acknowledgements before a launch.
+func ClearPaneOption(target, option string) error {
+	return tmux("set-option", "-p", "-q", "-u", "-t", exactTarget(target), option)
+}
+
+// PaneOption returns a pane-scoped tmux user option, or an empty string when it
+// is unset. The exact target prevents reading an acknowledgement from a
+// prefix-colliding window.
+func PaneOption(target, option string) (string, error) {
+	return tmuxOutput("show-options", "-p", "-q", "-v", "-t", exactTarget(target), option)
 }
 
 // SendEnter sends a single Enter key press to target (submitting a line

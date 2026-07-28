@@ -1067,8 +1067,8 @@ func TestWorktreeNewOpenClaudeImpliesTmuxAndLaunchesWhenIdle(t *testing.T) {
 	target := "=proj-myrepo-agent:=claude"
 	q := "'/goal achieve the goal(s) in @.planning/HANDOFF.md'"
 	wantLine := "if command -v claude-fable >/dev/null 2>&1; then claude-fable " + q + "; else claude " + q + "; fi"
-	if !containsLine(lines, "send-keys -t "+target+" -l "+wantLine) {
-		t.Errorf("tmux invocations = %v\nwant a literal send-keys line: %q", lines, "send-keys -t "+target+" -l "+wantLine)
+	if !containsLine(lines, "send-keys -t "+target+" -l -- "+wantLine) {
+		t.Errorf("tmux invocations = %v\nwant a literal send-keys line: %q", lines, "send-keys -t "+target+" -l -- "+wantLine)
 	}
 	if !containsLine(lines, "send-keys -t "+target+" Enter") {
 		t.Errorf("tmux invocations = %v\nwant a separate Enter send-keys to %q", lines, target)
@@ -1111,8 +1111,8 @@ kickoff_message = "/start {title} on {branch} at {path} -- it's go time"
 	wantLine := "if command -v my-claude >/dev/null 2>&1; then my-claude " + escaped + "; else claude-stable " + escaped + "; fi"
 	target := "=proj-myrepo-fix_auth:=claude"
 
-	if !containsLine(ft.Lines(t), "send-keys -t "+target+" -l "+wantLine) {
-		t.Errorf("tmux invocations = %v\nwant literal line: %q", ft.Lines(t), "send-keys -t "+target+" -l "+wantLine)
+	if !containsLine(ft.Lines(t), "send-keys -t "+target+" -l -- "+wantLine) {
+		t.Errorf("tmux invocations = %v\nwant literal line: %q", ft.Lines(t), "send-keys -t "+target+" -l -- "+wantLine)
 	}
 	// Sanity: the embedded quote was escaped, not left bare inside the wrapper.
 	if !strings.Contains(escaped, `it'\''s`) {
@@ -1175,7 +1175,7 @@ func TestWorktreeNewOpenClaudeIdempotentReRun(t *testing.T) {
 		t.Errorf("run 2 claude_launched = %v, want false (already running)", obj2["claude_launched"])
 	}
 	// Exactly one launch across both runs.
-	if n := countWithPrefix(ft.Lines(t), "send-keys -t =proj-myrepo-agent:=claude -l "); n != 1 {
+	if n := countWithPrefix(ft.Lines(t), "send-keys -t =proj-myrepo-agent:=claude -l -- "); n != 1 {
 		t.Errorf("literal send-keys count across both runs = %d, want exactly 1", n)
 	}
 }

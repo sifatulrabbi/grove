@@ -18,9 +18,12 @@ import (
 //
 // display-message (used for the #{pane_current_command} double-launch guard)
 // echoes $TMUX_FAKE_PANE_CMD, defaulting to "zsh" (an idle shell) so a fresh
-// session is launch-ready. After Enter is sent it reports "agent" by default,
-// simulating a successful launch; a test can set the pane command explicitly
-// to keep it at a shell or simulate an already-busy pane.
+// session is launch-ready.
+//
+// Literal send-keys calls require the tmux `--` option terminator and append
+// their input to $TMUX_FAKE_INPUT. Enter only acknowledges a launch when that
+// complete accumulated line starts with Grove's shell-side handshake. Tests
+// can suppress acknowledgement with $TMUX_FAKE_SUPPRESS_ACK.
 //
 // capture-pane (used by the folder-trust watcher) returns scripted pane frames
 // from $TMUX_FAKE_PANE_DIR (files named 0, 1, 2, ...), advancing a counter in
@@ -137,24 +140,73 @@ case "$1" in
     fi
     if [ -n "$TMUX_FAKE_PANE_CMD" ]; then
       printf '%s\n' "$TMUX_FAKE_PANE_CMD"
-    elif [ -n "$TMUX_FAKE_SUBMITTED" ] && [ -f "$TMUX_FAKE_SUBMITTED" ] && grep -qxF "$target" "$TMUX_FAKE_SUBMITTED" 2>/dev/null; then
-      printf '%s\n' "agent"
     else
       printf '%s\n' "zsh"
     fi
     exit 0
     ;;
-  send-keys)
-    # Record targets that received Enter so later pane probes can model the
-    # launched process replacing the shell.
-    if [ "$4" = "Enter" ] && [ -n "$TMUX_FAKE_SUBMITTED" ]; then
-      raw_target="${3#=}"
-      target_session="${raw_target%%:*}"
-      target_window="${raw_target#*:}"
-      target_window="${target_window#=}"
-      printf '%s:%s\n' "$target_session" "$target_window" >> "$TMUX_FAKE_SUBMITTED"
+  set-option)
+    # tmux set-option -p -q -u -t TARGET OPTION
+    if [ "$2" = "-p" ] && [ "$3" = "-q" ] && [ "$4" = "-u" ] && [ "$5" = "-t" ]; then
+      target="$6"
+      option="$7"
+      if [ -f "$TMUX_FAKE_OPTIONS" ]; then
+        while IFS="$tab" read -r pane opt value; do
+          if [ "$pane" != "$target" ] || [ "$opt" != "$option" ]; then
+            printf '%s%s%s%s%s\n' "$pane" "$tab" "$opt" "$tab" "$value"
+          fi
+        done < "$TMUX_FAKE_OPTIONS" > "$TMUX_FAKE_OPTIONS.tmp"
+        mv "$TMUX_FAKE_OPTIONS.tmp" "$TMUX_FAKE_OPTIONS"
+      fi
+      exit 0
     fi
-    exit 0
+    exit 64
+    ;;
+  show-options)
+    # tmux show-options -p -q -v -t TARGET OPTION
+    if [ "$2" = "-p" ] && [ "$3" = "-q" ] && [ "$4" = "-v" ] && [ "$5" = "-t" ]; then
+      target="$6"
+      option="$7"
+      if [ -f "$TMUX_FAKE_OPTIONS" ]; then
+        while IFS="$tab" read -r pane opt value; do
+          if [ "$pane" = "$target" ] && [ "$opt" = "$option" ]; then
+            printf '%s\n' "$value"
+            exit 0
+          fi
+        done < "$TMUX_FAKE_OPTIONS"
+      fi
+      exit 0
+    fi
+    exit 64
+    ;;
+  send-keys)
+    if [ "$2" = "-t" ] && [ "$4" = "-l" ]; then
+      # tmux send-keys -t TARGET -l -- LITERAL
+      [ "$5" = "--" ] || exit 64
+      printf '%s' "$6" >> "$TMUX_FAKE_INPUT"
+      printf '%s\n' "$3" > "$TMUX_FAKE_INPUT_TARGET"
+      exit 0
+    fi
+    if [ "$2" = "-t" ] && [ "$4" = "Enter" ]; then
+      input_target=$(cat "$TMUX_FAKE_INPUT_TARGET" 2>/dev/null)
+      line=$(cat "$TMUX_FAKE_INPUT" 2>/dev/null)
+      if [ "$input_target" = "$3" ] && [ "$TMUX_FAKE_SUPPRESS_ACK" != "1" ]; then
+        prefix='tmux set-option -p -t "$TMUX_PANE" @grove_launch_ack '
+        case "$line" in
+          "$prefix"*)
+            rest=${line#"$prefix"}
+            ack=${rest%% *}
+            case "$rest" in
+              "$ack && "*) printf '%s%s%s%s%s\n' "$3" "$tab" "@grove_launch_ack" "$tab" "$ack" >> "$TMUX_FAKE_OPTIONS" ;;
+            esac
+            ;;
+        esac
+      fi
+      : > "$TMUX_FAKE_INPUT"
+      : > "$TMUX_FAKE_INPUT_TARGET"
+      exit 0
+    fi
+    exit 64
     ;;
   capture-pane)
     # tmux capture-pane -p -t TARGET
@@ -203,7 +255,9 @@ type FakeTmux struct {
 	PaneDir          string // scripted capture-pane frames (files named 0, 1, 2, ...)
 	PaneIdxPath      string // current capture-pane frame index
 	PaneCommandsPath string // target<TAB>command overrides for display-message
-	SubmittedPath    string // targets that received an Enter key
+	OptionsPath      string // target<TAB>option<TAB>value pane option records
+	InputPath        string // literal chunks accumulated until Enter
+	InputTargetPath  string // exact target receiving accumulated literal chunks
 }
 
 // NewFakeTmux writes a fake tmux binary into a fresh directory and prepends
@@ -223,7 +277,9 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 		PaneDir:          filepath.Join(dir, "panes"),
 		PaneIdxPath:      filepath.Join(dir, "pane.idx"),
 		PaneCommandsPath: filepath.Join(dir, "pane.commands"),
-		SubmittedPath:    filepath.Join(dir, "tmux.submitted"),
+		OptionsPath:      filepath.Join(dir, "tmux.options"),
+		InputPath:        filepath.Join(dir, "tmux.input"),
+		InputTargetPath:  filepath.Join(dir, "tmux.input-target"),
 	}
 	if err := os.WriteFile(f.LogPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed log: %v", err)
@@ -237,8 +293,14 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	if err := os.WriteFile(f.PaneCommandsPath, nil, 0o644); err != nil {
 		t.Fatalf("faketmux: seed pane commands: %v", err)
 	}
-	if err := os.WriteFile(f.SubmittedPath, nil, 0o644); err != nil {
-		t.Fatalf("faketmux: seed submitted targets: %v", err)
+	if err := os.WriteFile(f.OptionsPath, nil, 0o644); err != nil {
+		t.Fatalf("faketmux: seed pane options: %v", err)
+	}
+	if err := os.WriteFile(f.InputPath, nil, 0o644); err != nil {
+		t.Fatalf("faketmux: seed pane input: %v", err)
+	}
+	if err := os.WriteFile(f.InputTargetPath, nil, 0o644); err != nil {
+		t.Fatalf("faketmux: seed pane input target: %v", err)
 	}
 	if err := os.MkdirAll(f.PaneDir, 0o755); err != nil {
 		t.Fatalf("faketmux: seed pane dir: %v", err)
@@ -254,10 +316,20 @@ func NewFakeTmux(t *testing.T) *FakeTmux {
 	t.Setenv("TMUX_FAKE_PANE_DIR", f.PaneDir)
 	t.Setenv("TMUX_FAKE_PANE_IDX", f.PaneIdxPath)
 	t.Setenv("TMUX_FAKE_PANE_COMMANDS", f.PaneCommandsPath)
-	t.Setenv("TMUX_FAKE_SUBMITTED", f.SubmittedPath)
+	t.Setenv("TMUX_FAKE_OPTIONS", f.OptionsPath)
+	t.Setenv("TMUX_FAKE_INPUT", f.InputPath)
+	t.Setenv("TMUX_FAKE_INPUT_TARGET", f.InputTargetPath)
+	t.Setenv("TMUX_FAKE_SUPPRESS_ACK", "")
 	t.Setenv("TMUX_FAKE_EXIT_CODE", "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return f
+}
+
+// SuppressAcknowledgement prevents Enter from simulating Grove's shell-side
+// launch acknowledgement, allowing timeout behavior to be tested.
+func (f *FakeTmux) SuppressAcknowledgement(t *testing.T) {
+	t.Helper()
+	t.Setenv("TMUX_FAKE_SUPPRESS_ACK", "1")
 }
 
 // SetPaneFrames scripts the sequence of pane snapshots capture-pane returns:

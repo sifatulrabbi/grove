@@ -73,7 +73,7 @@ func TestLaunchSendsCompleteLongUTF8Message(t *testing.T) {
 		t.Fatalf("Launch() error = %v", err)
 	}
 
-	const prefix = "send-keys -t =proj-api-fix:=agent-claude -l "
+	const prefix = "send-keys -t =proj-api-fix:=agent-claude -l -- "
 	var chunks []string
 	for _, call := range state.Lines(t) {
 		if strings.HasPrefix(call, prefix) {
@@ -84,24 +84,24 @@ func TestLaunchSendsCompleteLongUTF8Message(t *testing.T) {
 	if len(chunks) < 2 {
 		t.Fatalf("literal send-keys calls = %d, want multiple calls for %d-byte launch line", len(chunks), len([]byte(want)))
 	}
-	if got := strings.Join(chunks, ""); got != want {
-		t.Errorf("reassembled launch line differs: got %d bytes, want %d", len([]byte(got)), len([]byte(want)))
+	if got := strings.Join(chunks, ""); !strings.HasSuffix(got, " && "+want) {
+		t.Errorf("reassembled launch line does not contain the complete launch command: got %d bytes, command %d", len([]byte(got)), len([]byte(want)))
 	}
 }
 
-func TestLaunchDoesNotReportSuccessWhenPaneRemainsShell(t *testing.T) {
+func TestLaunchDoesNotReportSuccessWithoutAcknowledgement(t *testing.T) {
 	state := testutil.NewFakeTmux(t)
 	dir := t.TempDir()
 	if err := tmuxx.CreateSession("proj-api-fix", dir, []string{"shell"}); err != nil {
 		t.Fatal(err)
 	}
-	state.SetPaneCommand(t, "zsh")
+	state.SuppressAcknowledgement(t)
 	clearFakeLog(t, state)
 
 	var log bytes.Buffer
 	result, err := Launch(Options{Agent: "claude", Message: "review", Session: "proj-api-fix", WorkingDir: dir, Err: &log})
-	if err == nil || !strings.Contains(err.Error(), "did not start") {
-		t.Fatalf("Launch() error = %v, want did-not-start error", err)
+	if err == nil || !strings.Contains(err.Error(), "not acknowledged") {
+		t.Fatalf("Launch() error = %v, want acknowledgement error", err)
 	}
 	if result.Submitted {
 		t.Fatalf("result = %#v, want Submitted false", result)
@@ -197,8 +197,29 @@ func TestLaunchAllowsMissingMessage(t *testing.T) {
 			break
 		}
 	}
-	if want := "send-keys -t =proj-api-fix:=agent-opencode -l opencode run --resume"; got != want {
-		t.Errorf("send-keys line = %q, want %q", got, want)
+	if want := " && opencode run --resume"; !strings.HasSuffix(got, want) {
+		t.Errorf("send-keys line = %q, want suffix %q", got, want)
+	}
+}
+
+func TestLaunchAcknowledgesFastCustomCommand(t *testing.T) {
+	for _, command := range []string{":", "quick() { :; }; quick"} {
+		t.Run(command, func(t *testing.T) {
+			state := testutil.NewFakeTmux(t)
+			dir := t.TempDir()
+			if err := tmuxx.CreateSession("proj-fast", dir, []string{"shell"}); err != nil {
+				t.Fatal(err)
+			}
+			clearFakeLog(t, state)
+
+			result, err := Launch(Options{Agent: "quick", Command: command, Session: "proj-fast", WorkingDir: dir})
+			if err != nil {
+				t.Fatalf("Launch() fast command error = %v", err)
+			}
+			if !result.Submitted {
+				t.Fatalf("result = %#v, want Submitted true", result)
+			}
+		})
 	}
 }
 
