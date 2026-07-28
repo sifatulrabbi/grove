@@ -6,9 +6,11 @@ package tmuxx
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrNotInstalled is returned when the tmux binary cannot be found.
@@ -93,11 +95,43 @@ func CapturePane(target string) (string, error) {
 }
 
 // SendKeysLiteral sends s to target as literal text (`send-keys -l`), so tmux
-// does not interpret any word as a key name. Callers send a separate Enter via
-// SendEnter to submit the line. The "=" exact-match prefix guards against
-// typing into a prefix-colliding session's window.
+// does not interpret any word as a key name. Long input is split below tmux's
+// 1024-byte argument limit without breaking UTF-8 characters. Callers send a
+// separate Enter via SendEnter to submit the line. The "=" exact-match prefix
+// guards against typing into a prefix-colliding session's window.
 func SendKeysLiteral(target, s string) error {
-	return tmux("send-keys", "-t", exactTarget(target), "-l", s)
+	const maxChunkBytes = 1000
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("send literal keys: input is not valid UTF-8")
+	}
+	target = exactTarget(target)
+	if s == "" {
+		return tmux("send-keys", "-t", target, "-l", "--", s)
+	}
+	for len(s) > 0 {
+		end := min(len(s), maxChunkBytes)
+		for end < len(s) && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if err := tmux("send-keys", "-t", target, "-l", "--", s[:end]); err != nil {
+			return err
+		}
+		s = s[end:]
+	}
+	return nil
+}
+
+// ClearPaneOption removes a pane-scoped tmux user option. Missing options are
+// ignored so callers can safely clear stale acknowledgements before a launch.
+func ClearPaneOption(target, option string) error {
+	return tmux("set-option", "-p", "-q", "-u", "-t", exactTarget(target), option)
+}
+
+// PaneOption returns a pane-scoped tmux user option, or an empty string when it
+// is unset. The exact target prevents reading an acknowledgement from a
+// prefix-colliding window.
+func PaneOption(target, option string) (string, error) {
+	return tmuxOutput("show-options", "-p", "-q", "-v", "-t", exactTarget(target), option)
 }
 
 // SendEnter sends a single Enter key press to target (submitting a line

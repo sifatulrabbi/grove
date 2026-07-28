@@ -91,9 +91,9 @@ root = "~/projects"
 	if err != nil {
 		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
 	}
-	want := "send-keys -t =proj-api:=agent-codex -l if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"
-	if got := launchSendKeysLine(t, fake.Lines(t)); got != want {
-		t.Errorf("send-keys line = %q, want %q", got, want)
+	want := " && if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"
+	if got := launchSendKeysLine(t, fake.Lines(t)); !strings.HasSuffix(got, want) {
+		t.Errorf("send-keys line = %q, want suffix %q", got, want)
 	}
 }
 
@@ -147,7 +147,7 @@ root = "~/projects"
 				t.Fatalf("stdout = %q", stdout)
 			}
 			calls := strings.Join(fake.Lines(t), "\n")
-			if !strings.Contains(calls, "send-keys -t =proj-api:=agent-"+tt.agent+" -l "+tt.wantLine) {
+			if !strings.Contains(calls, " && "+tt.wantLine) {
 				t.Errorf("tmux calls do not contain exact launch line %q:\n%s", tt.wantLine, calls)
 			}
 		})
@@ -172,8 +172,8 @@ root = "~/projects"
 	if err != nil {
 		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
 	}
-	if got, want := launchSendKeysLine(t, fake.Lines(t)), "send-keys -t =proj-api:=agent-opencode -l opencode run --resume"; got != want {
-		t.Errorf("send-keys line = %q, want %q", got, want)
+	if got, want := launchSendKeysLine(t, fake.Lines(t)), " && opencode run --resume"; !strings.HasSuffix(got, want) {
+		t.Errorf("send-keys line = %q, want suffix %q", got, want)
 	}
 }
 

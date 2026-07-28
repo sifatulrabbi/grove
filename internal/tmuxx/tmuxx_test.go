@@ -217,10 +217,99 @@ func TestSendKeysLiteralAndEnter(t *testing.T) {
 		t.Fatalf("SendEnter() error = %v", err)
 	}
 	want := []string{
-		"send-keys -t =proj-x:=claude -l " + line,
+		"send-keys -t =proj-x:=claude -l -- " + line,
 		"send-keys -t =proj-x:=claude Enter",
 	}
 	assertLines(t, ft.Lines(t), want)
+}
+
+func TestSendKeysLiteralChunksLongUTF8Input(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	line := strings.Repeat("word—", 300)
+	if len([]byte(line)) <= 1024 {
+		t.Fatal("test input must exceed tmux's 1024-byte send-keys limit")
+	}
+
+	if err := SendKeysLiteral("proj-x:agent-claude", line); err != nil {
+		t.Fatalf("SendKeysLiteral() error = %v", err)
+	}
+
+	const prefix = "send-keys -t =proj-x:=agent-claude -l -- "
+	var chunks []string
+	for _, call := range ft.Lines(t) {
+		if !strings.HasPrefix(call, prefix) {
+			continue
+		}
+		chunk := strings.TrimPrefix(call, prefix)
+		if len([]byte(chunk)) > 1024 {
+			t.Errorf("send-keys chunk is %d bytes, want at most 1024", len([]byte(chunk)))
+		}
+		chunks = append(chunks, chunk)
+	}
+	if len(chunks) < 2 {
+		t.Fatalf("send-keys calls = %d, want multiple chunks for %d-byte input", len(chunks), len([]byte(line)))
+	}
+	if got := strings.Join(chunks, ""); got != line {
+		t.Errorf("reassembled input differs from original: got %d bytes, want %d", len([]byte(got)), len([]byte(line)))
+	}
+}
+
+func TestSendKeysLiteralTerminatesOptionsForEveryChunk(t *testing.T) {
+	for _, optionLike := range []string{"-R", "--not-a-tmux-option"} {
+		t.Run(optionLike, func(t *testing.T) {
+			ft := testutil.NewFakeTmux(t)
+			line := strings.Repeat("a", 1000) + optionLike + strings.Repeat("界", 400)
+			if err := SendKeysLiteral("proj-x:agent-codex", line); err != nil {
+				t.Fatalf("SendKeysLiteral() error = %v", err)
+			}
+
+			const prefix = "send-keys -t =proj-x:=agent-codex -l -- "
+			var chunks []string
+			for _, call := range ft.Lines(t) {
+				if strings.HasPrefix(call, prefix) {
+					chunks = append(chunks, strings.TrimPrefix(call, prefix))
+				}
+			}
+			if len(chunks) < 3 {
+				t.Fatalf("chunks = %q, want at least three chunks", chunks)
+			}
+			if !strings.HasPrefix(chunks[1], optionLike) {
+				t.Fatalf("second chunk = %q, want option-like prefix %q", chunks[1], optionLike)
+			}
+			if got := strings.Join(chunks, ""); got != line {
+				t.Fatalf("reassembled input differs from original")
+			}
+		})
+	}
+}
+
+func TestSendKeysLiteralRejectsMalformedUTF8BeforeSending(t *testing.T) {
+	ft := testutil.NewFakeTmux(t)
+	err := SendKeysLiteral("proj-x:agent-codex", strings.Repeat(string([]byte{0x80}), 1001))
+	if err == nil || !strings.Contains(err.Error(), "valid UTF-8") {
+		t.Fatalf("SendKeysLiteral() error = %v, want clear UTF-8 error", err)
+	}
+	if calls := ft.Lines(t); len(calls) != 0 {
+		t.Fatalf("tmux calls = %v, want none for malformed input", calls)
+	}
+}
+
+func TestEnterWithoutHandshakeDoesNotAcknowledgeLaunch(t *testing.T) {
+	testutil.NewFakeTmux(t)
+	const target = "proj-x:agent-codex"
+	if err := SendKeysLiteral(target, "printf done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SendEnter(target); err != nil {
+		t.Fatal(err)
+	}
+	got, err := PaneOption(target, "@grove_launch_ack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("acknowledgement = %q, want empty for a line without the handshake", got)
+	}
 }
 
 func TestPaneOperationsTargetSessionAndWindowExactly(t *testing.T) {

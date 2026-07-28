@@ -107,7 +107,7 @@ server = ["bun", "run", "dev server", "--cwd", "{path}"]
 		t.Fatalf("windows_started = %v, want [server]", result.WindowsStarted)
 	}
 	target := "=proj-webapp:=server"
-	wantLine := "send-keys -t " + target + " -l 'bun' 'run' 'dev server' '--cwd' '" + filepath.Join(home, "projects", "webapp") + "'"
+	wantLine := "send-keys -t " + target + " -l -- 'bun' 'run' 'dev server' '--cwd' '" + filepath.Join(home, "projects", "webapp") + "'"
 	if !containsLine(ft.Lines(t), wantLine) || !containsLine(ft.Lines(t), "send-keys -t "+target+" Enter") {
 		t.Fatalf("tmux lines = %v, want literal quoted template command and separate Enter", ft.Lines(t))
 	}
