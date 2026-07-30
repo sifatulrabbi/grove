@@ -89,7 +89,7 @@ grove launch codex to "inspect this project"
 
 `on TARGET` first resolves a task in the current repository, then a project in the profile fleet. Use `at PROFILE` to disambiguate same-named projects. `at` requires an explicit `on` target.
 
-The agent name is a validated, stable identity for the `agent-<agent-name>` window and list reporting. By default it is also the command resolved inside the target tmux shell. Use `with COMMAND` to provide any shell command, including flags. `to MESSAGE` is optional; when present, Grove appends it as one safely single-quoted argument. With no message, Grove launches only the default agent command or the exact command supplied with `with`. Grove checks that the pane is idle and refuses to type over a busy process. Different agent names therefore use different windows:
+The agent name is a validated, stable identity for the `agent-<agent-name>` window and list reporting. By default it is also the command resolved directly by the target tmux window's interactive shell, so aliases and custom shell command resolvers work without a separate executable lookup. Use `with COMMAND` to provide any shell command, including flags. `to MESSAGE` is optional; when present, Grove appends it as one safely single-quoted argument. With no message, Grove launches only the default agent command or the exact command supplied with `with`. Grove checks that the pane is idle and refuses to type over a busy process. Different agent names therefore use different windows:
 
 ```text
 agent-codex

@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -163,8 +165,8 @@ func TestBuildLaunchLine(t *testing.T) {
 		message string
 		want    string
 	}{
-		{name: "default style", agent: "codex", message: "hello", want: "if command -v codex >/dev/null 2>&1; then codex 'hello'; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
-		{name: "default without message", agent: "codex", want: "if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
+		{name: "default style", agent: "codex", message: "hello", want: "codex 'hello'"},
+		{name: "default without message", agent: "codex", want: "codex"},
 		{name: "OpenCode", agent: "opencode", command: "opencode run", message: "triage the PRs", want: "opencode run 'triage the PRs'"},
 		{name: "custom command without message", agent: "opencode", command: "opencode run --resume", want: "opencode run --resume"},
 		{name: "arbitrary flags", agent: "reviewer", command: "my-agent --mode review", message: "review this", want: "my-agent --mode review 'review this'"},
@@ -176,6 +178,42 @@ func TestBuildLaunchLine(t *testing.T) {
 				t.Fatalf("buildLaunchLine() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDefaultAgentLaunchUsesInteractiveShellCustomResolution(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required for the interactive-shell regression test")
+	}
+	zdotdir := t.TempDir()
+	output := filepath.Join(t.TempDir(), "agent-args")
+	zshrc := `command_not_found_handler() {
+  if [[ "$1" == "claude-opus" ]]; then
+    shift
+    printf '%s\n' "$@" > "$GROVE_AGENT_ARGS"
+    return 0
+  fi
+  return 127
+}
+`
+	if err := os.WriteFile(filepath.Join(zdotdir, ".zshrc"), []byte(zshrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	message := "triage and prepare me a report on the current work progress, how much we have worked what's being done, what's remaining etc."
+	line := buildLaunchLine("claude-opus", "", message)
+	command := exec.Command(zsh, "-ic", line)
+	command.Env = append(os.Environ(), "ZDOTDIR="+zdotdir, "GROVE_AGENT_ARGS="+output)
+	if got, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("interactive launch failed: %v\n%s", err, got)
+	}
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("custom agent command was not invoked: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != message {
+		t.Fatalf("custom agent received %q, want exact issue message %q", strings.TrimSpace(string(got)), message)
 	}
 }
 

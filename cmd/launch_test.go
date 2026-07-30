@@ -91,9 +91,38 @@ root = "~/projects"
 	if err != nil {
 		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
 	}
-	want := " && if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"
+	want := " && codex"
 	if got := launchSendKeysLine(t, fake.Lines(t)); !strings.HasSuffix(got, want) {
 		t.Errorf("send-keys line = %q, want suffix %q", got, want)
+	}
+}
+
+func TestLaunchSendsCustomAgentNameDirectlyToInteractiveShell(t *testing.T) {
+	home := fakeHome(t)
+	root := filepath.Join(home, "projects", "api")
+	testutil.InitGitRepo(t, root)
+	writeConfig(t, home, `
+default_profile = "personal"
+[profiles.personal]
+root = "~/projects"
+`)
+	fake := testutil.NewFakeTmux(t)
+	t.Chdir(root)
+
+	cmd := newLaunchCmd()
+	cmd.SetArgs([]string{"claude-opus", "on", "api", "to", "triage current work"})
+	_, stderr, err := captureCommandIO(t, cmd.Execute)
+	if err != nil {
+		t.Fatalf("launch error = %v (stderr=%s)", err, stderr)
+	}
+
+	got := launchSendKeysLine(t, fake.Lines(t))
+	want := " && claude-opus 'triage current work'"
+	if !strings.HasSuffix(got, want) {
+		t.Fatalf("send-keys line = %q, want suffix %q", got, want)
+	}
+	if strings.Contains(got, "command -v") {
+		t.Fatalf("send-keys line unexpectedly preflights the custom command instead of letting the interactive shell resolve it: %q", got)
 	}
 }
 

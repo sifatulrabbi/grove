@@ -78,7 +78,7 @@ grove launch opencode with "opencode run" on fix-auth to "triage the PRs"
 grove launch claude-fable on fix-auth to "review the implementation"
 ```
 
-Each agent name is a validated identity that maps to a separate `agent-<name>` window, so several different agents can work in the same project/task. The launch command defaults to the agent name. Use `with COMMAND` for an arbitrary shell command such as `opencode --resume`. `to MESSAGE` is optional; Grove appends it as one safely quoted argument only when supplied. Grove refuses to type into a busy window. Do not add or suggest agent settings in profiles.
+Each agent name is a validated identity that maps to a separate `agent-<name>` window, so several different agents can work in the same project/task. The launch command defaults to the agent name and lets the target tmux window's interactive shell resolve it directly, including aliases and custom shell command resolvers. Use `with COMMAND` for an arbitrary shell command such as `opencode --resume`. `to MESSAGE` is optional; Grove appends it as one safely quoted argument only when supplied. Grove refuses to type into a busy window. Do not add or suggest agent settings in profiles.
 
 When already inside a discovered Grove workspace, the target may be inferred:
 

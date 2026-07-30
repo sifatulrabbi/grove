@@ -39,8 +39,8 @@ type Result struct {
 
 // ValidateName restricts agent names to a single shell-safe token that is also
 // a valid, predictable tmux window suffix. Shell aliases such as
-// "claude-fable" remain supported because resolution happens in the target
-// window's interactive shell.
+// "claude-fable" remain supported because resolution happens only when the
+// target window's interactive shell executes the launch line.
 func ValidateName(name string) error {
 	if !namePattern.MatchString(name) {
 		return fmt.Errorf("invalid agent name %q: use letters, digits, and . _ - only", name)
@@ -157,14 +157,10 @@ func buildLaunchLine(agentName, command, message string) string {
 		return command + " " + tmuxx.ShellSingleQuote(message)
 	}
 
-	quotedName := tmuxx.ShellSingleQuote(agentName)
 	if message == "" {
-		return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s; else printf 'grove: agent %%s not found\\n' %s; fi",
-			agentName, agentName, quotedName)
+		return agentName
 	}
-	quotedMessage := tmuxx.ShellSingleQuote(message)
-	return fmt.Sprintf("if command -v %s >/dev/null 2>&1; then %s %s; else printf 'grove: agent %%s not found\\n' %s; fi",
-		agentName, agentName, quotedMessage, quotedName)
+	return agentName + " " + tmuxx.ShellSingleQuote(message)
 }
 
 func contains(values []string, value string) bool {
