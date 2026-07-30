@@ -163,8 +163,8 @@ func TestBuildLaunchLine(t *testing.T) {
 		message string
 		want    string
 	}{
-		{name: "default style", agent: "codex", message: "hello", want: "if command -v codex >/dev/null 2>&1; then codex 'hello'; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
-		{name: "default without message", agent: "codex", want: "if command -v codex >/dev/null 2>&1; then codex; else printf 'grove: agent %s not found\\n' 'codex'; fi"},
+		{name: "default style", agent: "codex", message: "hello", want: "codex 'hello'"},
+		{name: "default without message", agent: "codex", want: "codex"},
 		{name: "OpenCode", agent: "opencode", command: "opencode run", message: "triage the PRs", want: "opencode run 'triage the PRs'"},
 		{name: "custom command without message", agent: "opencode", command: "opencode run --resume", want: "opencode run --resume"},
 		{name: "arbitrary flags", agent: "reviewer", command: "my-agent --mode review", message: "review this", want: "my-agent --mode review 'review this'"},
@@ -176,6 +176,17 @@ func TestBuildLaunchLine(t *testing.T) {
 				t.Fatalf("buildLaunchLine() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildLaunchLineLeavesDefaultAgentForInteractiveShellResolution(t *testing.T) {
+	got := buildLaunchLine("claude-opus", "", "triage current work")
+	want := "claude-opus 'triage current work'"
+	if got != want {
+		t.Fatalf("buildLaunchLine() = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "command -v") {
+		t.Fatalf("buildLaunchLine() = %q; a preflight lookup can bypass or reject interactive-shell aliases", got)
 	}
 }
 

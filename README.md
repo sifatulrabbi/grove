@@ -66,7 +66,7 @@ grove launch claude-fable on fix-auth to "review the implementation"
 grove launch codex to "run the tests and explain any failures"
 ```
 
-Each selected agent identity gets a dedicated `agent-<name>` tmux window. The command defaults to that identity; `with COMMAND` supplies an arbitrary shell command. `to MESSAGE` is optional, and when present Grove safely appends the message as one argument. Grove refuses to type into a busy agent window.
+Each selected agent identity gets a dedicated `agent-<name>` tmux window. The command defaults to that identity and is resolved directly by the tmux window's interactive shell, including shell aliases; `with COMMAND` supplies an arbitrary shell command. `to MESSAGE` is optional, and when present Grove safely appends the message as one argument. Grove refuses to type into a busy agent window.
 
 `grove list` shows the global project fleet in narrow, vertical item blocks. Use `grove list --current` inside a Git checkout, subdirectory, or linked worktree to show only that repository and its managed worktrees. `--json` preserves the structured fleet output.
 
