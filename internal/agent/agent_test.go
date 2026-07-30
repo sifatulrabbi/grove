@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -179,14 +181,39 @@ func TestBuildLaunchLine(t *testing.T) {
 	}
 }
 
-func TestBuildLaunchLineLeavesDefaultAgentForInteractiveShellResolution(t *testing.T) {
-	got := buildLaunchLine("claude-opus", "", "triage current work")
-	want := "claude-opus 'triage current work'"
-	if got != want {
-		t.Fatalf("buildLaunchLine() = %q, want %q", got, want)
+func TestDefaultAgentLaunchUsesInteractiveShellCustomResolution(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required for the interactive-shell regression test")
 	}
-	if strings.Contains(got, "command -v") {
-		t.Fatalf("buildLaunchLine() = %q; a preflight lookup can bypass or reject interactive-shell aliases", got)
+	zdotdir := t.TempDir()
+	output := filepath.Join(t.TempDir(), "agent-args")
+	zshrc := `command_not_found_handler() {
+  if [[ "$1" == "claude-opus" ]]; then
+    shift
+    printf '%s\n' "$@" > "$GROVE_AGENT_ARGS"
+    return 0
+  fi
+  return 127
+}
+`
+	if err := os.WriteFile(filepath.Join(zdotdir, ".zshrc"), []byte(zshrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	message := "triage and prepare me a report on the current work progress, how much we have worked what's being done, what's remaining etc."
+	line := buildLaunchLine("claude-opus", "", message)
+	command := exec.Command(zsh, "-ic", line)
+	command.Env = append(os.Environ(), "ZDOTDIR="+zdotdir, "GROVE_AGENT_ARGS="+output)
+	if got, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("interactive launch failed: %v\n%s", err, got)
+	}
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("custom agent command was not invoked: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != message {
+		t.Fatalf("custom agent received %q, want exact issue message %q", strings.TrimSpace(string(got)), message)
 	}
 }
 

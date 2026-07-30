@@ -97,7 +97,7 @@ root = "~/projects"
 	}
 }
 
-func TestLaunchSendsAliasNameDirectlyToInteractiveShell(t *testing.T) {
+func TestLaunchSendsCustomAgentNameDirectlyToInteractiveShell(t *testing.T) {
 	home := fakeHome(t)
 	root := filepath.Join(home, "projects", "api")
 	testutil.InitGitRepo(t, root)
@@ -122,7 +122,7 @@ root = "~/projects"
 		t.Fatalf("send-keys line = %q, want suffix %q", got, want)
 	}
 	if strings.Contains(got, "command -v") {
-		t.Fatalf("send-keys line unexpectedly preflights the alias instead of letting the interactive shell resolve it: %q", got)
+		t.Fatalf("send-keys line unexpectedly preflights the custom command instead of letting the interactive shell resolve it: %q", got)
 	}
 }
 
