@@ -37,7 +37,8 @@ func buildClaudeLaunchLine(command, fallback, msg string) string {
 // including its fallback executable and exact folder-trust prompt handling.
 // New agent launching should use the agent-neutral launch workflow instead.
 func (e *Engine) LaunchLegacyClaude(cfg config.Config, session, title, branch, path string) (launched, trustAccepted bool, err error) {
-	windows, err := tmuxx.ListWindows(session)
+	tmux := resolveTmux(e.Tmux)
+	windows, err := tmux.ListWindows(session)
 	if err != nil {
 		return false, false, err
 	}
@@ -60,7 +61,7 @@ func (e *Engine) LaunchLegacyClaude(cfg config.Config, session, title, branch, p
 	}
 	target := session + ":" + windowName
 
-	paneCmd, err := tmuxx.PaneCurrentCommand(target)
+	paneCmd, err := tmux.PaneCurrentCommand(target)
 	if err != nil {
 		return false, false, err
 	}
@@ -71,10 +72,10 @@ func (e *Engine) LaunchLegacyClaude(cfg config.Config, session, title, branch, p
 
 	msg := substituteKickoff(cfg.KickoffMessage, title, branch, path)
 	line := buildClaudeLaunchLine(cfg.ClaudeCommand, cfg.ClaudeFallback, msg)
-	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
+	if err := tmux.SendKeysLiteral(target, line); err != nil {
 		return false, false, err
 	}
-	if err := tmuxx.SendEnter(target); err != nil {
+	if err := tmux.SendEnter(target); err != nil {
 		return false, false, err
 	}
 	fmt.Fprintf(e.Err, "launched claude in %s\n", target)
@@ -89,6 +90,7 @@ func (e *Engine) pollInterval() time.Duration {
 }
 
 func (e *Engine) watchTrustPrompt(cfg config.Config, target, kickoff string) bool {
+	tmux := resolveTmux(e.Tmux)
 	if cfg.TrustPromptWait <= 0 {
 		return false
 	}
@@ -99,19 +101,19 @@ func (e *Engine) watchTrustPrompt(cfg config.Config, target, kickoff string) boo
 	interval := e.pollInterval()
 	deadline := time.Now().Add(timeout)
 	for {
-		pane, err := tmuxx.CapturePane(target)
+		pane, err := tmux.CapturePane(target)
 		if err != nil {
 			fmt.Fprintf(e.Err, "could not read %s to check for the folder-trust prompt: %v\n", target, err)
 			return false
 		}
 		switch {
 		case strings.Contains(pane, trustPromptMarker):
-			if err := tmuxx.SendEnter(target); err != nil {
+			if err := tmux.SendEnter(target); err != nil {
 				fmt.Fprintf(e.Err, "found the folder-trust prompt in %s but could not accept it: %v\n", target, err)
 				return false
 			}
 			fmt.Fprintln(e.Err, "accepted claude folder-trust prompt")
-			e.confirmTrustDismissed(target, interval)
+			e.confirmTrustDismissed(tmux, target, interval)
 			return true
 		case claudeSeemsReady(pane, kickoff):
 			return false
@@ -124,11 +126,11 @@ func (e *Engine) watchTrustPrompt(cfg config.Config, target, kickoff string) boo
 	}
 }
 
-func (e *Engine) confirmTrustDismissed(target string, interval time.Duration) {
+func (e *Engine) confirmTrustDismissed(tmux TmuxClient, target string, interval time.Duration) {
 	deadline := time.Now().Add(interval * 5)
 	for time.Now().Before(deadline) {
 		time.Sleep(interval)
-		pane, err := tmuxx.CapturePane(target)
+		pane, err := tmux.CapturePane(target)
 		if err != nil || !strings.Contains(pane, trustPromptMarker) {
 			return
 		}

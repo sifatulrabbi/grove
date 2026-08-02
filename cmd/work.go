@@ -8,6 +8,7 @@ import (
 
 	"github.com/sifatulrabbi/grove/internal/config"
 	"github.com/sifatulrabbi/grove/internal/gitx"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 	"github.com/sifatulrabbi/grove/internal/workflow"
 	"github.com/spf13/cobra"
 )
@@ -88,6 +89,7 @@ func runWork(cmd *cobra.Command, args []string) error {
 		Branch: branch, GuardCollisions: true, ForceNewBranch: forceNewBranch,
 	}
 	engine := workflow.NewEngine(os.Stderr)
+	engine.Tmux = tmuxx.DefaultClient()
 	if dryRun {
 		plan, err := engine.PlanWorktree(profileWorktreeSettings(profile), options)
 		if err != nil {

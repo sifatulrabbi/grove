@@ -26,6 +26,29 @@ type Options struct {
 	Session    string
 	WorkingDir string
 	Err        io.Writer
+	Tmux       TmuxClient
+}
+
+// TmuxClient is the tmux capability required by an agent launch. Keeping it
+// at the consumer boundary makes the real server selection an explicit
+// composition concern instead of a process-global lookup per operation.
+type TmuxClient interface {
+	Available() bool
+	SessionExists(string) bool
+	CreateWindow(string, string, string) error
+	ListWindows(string) ([]string, error)
+	PaneCurrentCommand(string) (string, error)
+	ClearPaneOption(string, string) error
+	SendKeysLiteral(string, string) error
+	SendEnter(string) error
+	PaneOption(string, string) (string, error)
+}
+
+func resolveTmux(client TmuxClient) TmuxClient {
+	if client == nil {
+		return tmuxx.DefaultClient()
+	}
+	return client
 }
 
 // Result reports the exact tmux destination that received the launch line.
@@ -54,6 +77,7 @@ func WindowName(name string) string { return "agent-" + name }
 // Launch creates or reuses the selected agent's dedicated window and submits
 // one safely quoted command line. It refuses to type over a busy pane.
 func Launch(opts Options) (Result, error) {
+	tmux := resolveTmux(opts.Tmux)
 	if err := ValidateName(opts.Agent); err != nil {
 		return Result{}, err
 	}
@@ -66,10 +90,10 @@ func Launch(opts Options) (Result, error) {
 	if opts.WorkingDir == "" {
 		return Result{}, fmt.Errorf("launch working directory must not be empty")
 	}
-	if !tmuxx.Available() {
+	if !tmux.Available() {
 		return Result{}, fmt.Errorf("tmux is required to launch an agent")
 	}
-	if !tmuxx.SessionExists(opts.Session) {
+	if !tmux.SessionExists(opts.Session) {
 		return Result{}, fmt.Errorf("tmux session %q does not exist", opts.Session)
 	}
 
@@ -78,19 +102,19 @@ func Launch(opts Options) (Result, error) {
 		errOut = io.Discard
 	}
 	window := WindowName(opts.Agent)
-	windows, err := tmuxx.ListWindows(opts.Session)
+	windows, err := tmux.ListWindows(opts.Session)
 	if err != nil {
 		return Result{}, err
 	}
 	created := !contains(windows, window)
 	if created {
-		if err := tmuxx.CreateWindow(opts.Session, window, opts.WorkingDir); err != nil {
+		if err := tmux.CreateWindow(opts.Session, window, opts.WorkingDir); err != nil {
 			return Result{}, err
 		}
 	}
 
 	target := opts.Session + ":" + window
-	paneCommand, err := tmuxx.PaneCurrentCommand(target)
+	paneCommand, err := tmux.PaneCurrentCommand(target)
 	if err != nil {
 		return Result{}, err
 	}
@@ -102,14 +126,14 @@ func Launch(opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := tmuxx.ClearPaneOption(target, launchAckOption); err != nil {
+	if err := tmux.ClearPaneOption(target, launchAckOption); err != nil {
 		return Result{}, err
 	}
 	line := buildAcknowledgedLaunchLine(ack, buildLaunchLine(opts.Agent, opts.Command, opts.Message))
-	if err := tmuxx.SendKeysLiteral(target, line); err != nil {
+	if err := tmux.SendKeysLiteral(target, line); err != nil {
 		return Result{}, err
 	}
-	if err := tmuxx.SendEnter(target); err != nil {
+	if err := tmux.SendEnter(target); err != nil {
 		return Result{}, err
 	}
 	const (
@@ -118,7 +142,7 @@ func Launch(opts Options) (Result, error) {
 	)
 	deadline := time.Now().Add(startWait)
 	for {
-		got, err := tmuxx.PaneOption(target, launchAckOption)
+		got, err := tmux.PaneOption(target, launchAckOption)
 		if err != nil {
 			return Result{}, err
 		}

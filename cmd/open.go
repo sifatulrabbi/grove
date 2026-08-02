@@ -29,11 +29,12 @@ func runOpen(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	tmux := tmuxx.DefaultClient()
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	rows, err := fleet.Scan(cfg, cwd)
+	rows, err := fleet.ScanWithOptions(cfg, cwd, fleet.ScanOptions{Tmux: tmux})
 	if err != nil {
 		return err
 	}
@@ -41,11 +42,11 @@ func runOpen(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !tmuxx.Available() {
+	if !tmux.Available() {
 		return tmuxx.ErrNotInstalled
 	}
 	result, err := workflow.PrepareSession(workflow.SessionOptions{
-		Name: target.Session, WorkingDir: target.Path, Windows: target.Profile.TmuxWindows, Err: os.Stderr,
+		Name: target.Session, WorkingDir: target.Path, Windows: target.Profile.TmuxWindows, Err: os.Stderr, Tmux: tmux,
 	})
 	if err != nil {
 		return err
@@ -54,5 +55,9 @@ func runOpen(_ *cobra.Command, args []string) error {
 		return tmuxx.ErrNotInstalled
 	}
 	fmt.Fprintf(os.Stderr, "opening tmux session %s\n", target.Session)
-	return tmuxx.SwitchOrAttach(target.Session)
+	mode := tmuxx.Attach
+	if os.Getenv("TMUX") != "" {
+		mode = tmuxx.SwitchClient
+	}
+	return tmux.OpenSession(target.Session, mode, os.Stdin, os.Stdout, os.Stderr)
 }

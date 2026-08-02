@@ -44,10 +44,11 @@ func runFinish(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	profile := cfg.Resolve(root)
+	tmux := tmuxx.DefaultClient()
 	force, _ := cmd.Flags().GetBool("force")
 	session := tmuxx.NormalizeSessionName(profile.SessionPrefix + filepath.Base(root) + "-" + task)
 	if !force {
-		busy, err := busyAgentWindows(session)
+		busy, err := busyAgentWindows(tmux, session)
 		if err != nil {
 			return err
 		}
@@ -56,7 +57,9 @@ func runFinish(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	result, err := workflow.NewEngine(os.Stderr).RemoveWorktree(profileWorktreeSettings(profile), workflow.RemoveWorktreeOptions{
+	engine := workflow.NewEngine(os.Stderr)
+	engine.Tmux = tmux
+	result, err := engine.RemoveWorktree(profileWorktreeSettings(profile), workflow.RemoveWorktreeOptions{
 		Title: task, Force: force,
 	})
 	if err != nil {
@@ -70,11 +73,11 @@ func runFinish(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func busyAgentWindows(session string) ([]string, error) {
-	if !tmuxx.Available() || !tmuxx.SessionExists(session) {
+func busyAgentWindows(tmux tmuxx.Client, session string) ([]string, error) {
+	if !tmux.Available() || !tmux.SessionExists(session) {
 		return nil, nil
 	}
-	windows, err := tmuxx.ListWindows(session)
+	windows, err := tmux.ListWindows(session)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +86,7 @@ func busyAgentWindows(session string) ([]string, error) {
 		if !strings.HasPrefix(window, "agent-") {
 			continue
 		}
-		command, err := tmuxx.PaneCurrentCommand(session + ":" + window)
+		command, err := tmux.PaneCurrentCommand(session + ":" + window)
 		if err != nil {
 			return nil, fmt.Errorf("cannot determine whether %s:%s is busy: %v", session, window, err)
 		}

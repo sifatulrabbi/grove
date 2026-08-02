@@ -59,11 +59,12 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	tmux := tmuxx.DefaultClient()
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	rows, err := fleet.Scan(cfg, cwd)
+	rows, err := fleet.ScanWithOptions(cfg, cwd, fleet.ScanOptions{Tmux: tmux})
 	if err != nil {
 		return err
 	}
@@ -79,12 +80,12 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !tmuxx.Available() {
+	if !tmux.Available() {
 		return fmt.Errorf("tmux is required to launch an agent")
 	}
 	preparedSession, err := workflow.PrepareSession(workflow.SessionOptions{
 		Name: target.Session, WorkingDir: target.Path,
-		Windows: target.Profile.TmuxWindows, Err: os.Stderr,
+		Windows: target.Profile.TmuxWindows, Err: os.Stderr, Tmux: tmux,
 	})
 	if err != nil {
 		return err
@@ -94,7 +95,7 @@ func runLaunch(cmd *cobra.Command, args []string) error {
 	}
 	result, err := agent.Launch(agent.Options{
 		Agent: agentName, Command: command, Message: message, Session: target.Session,
-		WorkingDir: target.Path, Err: os.Stderr,
+		WorkingDir: target.Path, Err: os.Stderr, Tmux: tmux,
 	})
 	if err != nil {
 		return err

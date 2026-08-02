@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,6 +18,36 @@ import (
 type Client struct {
 	Binary     string
 	SocketPath string
+}
+
+// OpenMode describes how a caller wants to connect to a tmux session. The
+// caller, not Client, owns the process-level decision about whether it is
+// already inside tmux.
+type OpenMode uint8
+
+const (
+	Attach OpenMode = iota
+	SwitchClient
+)
+
+// TmuxClient is the complete real tmux surface consumed by Grove services.
+// Services define narrower consumer-owned interfaces where appropriate; this
+// common shape is useful at command composition roots and for real sandboxes.
+type TmuxClient interface {
+	Available() bool
+	SessionExists(string) bool
+	CreateSession(string, string, []string) error
+	CreateWindow(string, string, string) error
+	ListWindows(string) ([]string, error)
+	ListSessions() ([]string, error)
+	PaneCurrentCommand(string) (string, error)
+	CapturePane(string) (string, error)
+	SendKeysLiteral(string, string) error
+	ClearPaneOption(string, string) error
+	PaneOption(string, string) (string, error)
+	SendEnter(string) error
+	KillSession(string) error
+	OpenSession(string, OpenMode, io.Reader, io.Writer, io.Writer) error
 }
 
 // NewClient returns a tmux client using binary and, when non-empty, the
@@ -170,15 +201,15 @@ func (c Client) KillSession(name string) error {
 	return c.run("kill-session", "-t", "="+NormalizeSessionName(name))
 }
 
-// SwitchOrAttach connects to exactly name using this client's server.
-func (c Client) SwitchOrAttach(name string) error {
+// OpenSession connects to exactly name using explicit mode and streams.
+func (c Client) OpenSession(name string, mode OpenMode, stdin io.Reader, stdout, stderr io.Writer) error {
 	name = NormalizeSessionName(name)
 	verb := "attach"
-	if os.Getenv("TMUX") != "" {
+	if mode == SwitchClient {
 		verb = "switch-client"
 	}
 	cmd := c.command(verb, "-t", "="+name)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return ErrNotInstalled
@@ -186,6 +217,17 @@ func (c Client) SwitchOrAttach(name string) error {
 		return err
 	}
 	return nil
+}
+
+// SwitchOrAttach is the compatibility wrapper for callers that intentionally
+// use the process terminal. New command composition roots should call
+// OpenSession with an explicit mode and streams instead.
+func (c Client) SwitchOrAttach(name string) error {
+	mode := Attach
+	if os.Getenv("TMUX") != "" {
+		mode = SwitchClient
+	}
+	return c.OpenSession(name, mode, os.Stdin, os.Stdout, os.Stderr)
 }
 
 func (c Client) run(args ...string) error {
