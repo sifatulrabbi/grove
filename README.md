@@ -87,6 +87,8 @@ Built-in profiles are `personal` and `work`. Built-in templates are:
 Run `grove usage` to read the complete guide with terminal-friendly Markdown
 formatting, or see [docs/USAGE.md](docs/USAGE.md) for the same documentation.
 Use `grove config show` to inspect the fully resolved profile before preparing work.
+For opt-in real Git, worktree, tmux, and GitHub integration tests, see
+[docs/REAL_SANDBOX.md](docs/REAL_SANDBOX.md).
 
 ## Safety
 

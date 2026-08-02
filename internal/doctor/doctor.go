@@ -57,6 +57,15 @@ type Options struct {
 	ConfigPath string
 	HomeDir    string
 	WorkingDir string
+	Tmux       TmuxClient
+}
+
+// TmuxClient is the read-only capability used for orphan-session checks.
+// Commands inject the client selected at their composition root so doctor
+// cannot accidentally inspect a different tmux server.
+type TmuxClient interface {
+	Available() bool
+	ListSessions() ([]string, error)
 }
 
 // Run performs all checks without mutating configuration, repositories,
@@ -97,7 +106,7 @@ func Run(opts Options) Report {
 		if err != nil {
 			report.add(Check{Name: "current repository", Status: Warn, Detail: err.Error()})
 		} else {
-			addRepositoryChecks(&report, cfg, workingDir)
+			addRepositoryChecks(&report, cfg, workingDir, opts.Tmux)
 		}
 	}
 
@@ -242,7 +251,7 @@ func addSkillChecks(report *Report, home string) {
 	}
 }
 
-func addRepositoryChecks(report *Report, cfg config.Config, cwd string) {
+func addRepositoryChecks(report *Report, cfg config.Config, cwd string, client TmuxClient) {
 	root, err := repoRoot(cwd)
 	if err != nil {
 		if strings.Contains(err.Error(), "not a git repository") {
@@ -271,11 +280,15 @@ func addRepositoryChecks(report *Report, cfg config.Config, cwd string) {
 		report.add(Check{Name: "registered worktrees", Status: Warn, Detail: "registered paths are missing: " + strings.Join(stale, ", "), Suggestion: "review them with git worktree list before pruning manually"})
 	}
 
-	if _, err := exec.LookPath("tmux"); err != nil {
+	tmux := client
+	if tmux == nil {
+		tmux = tmuxx.DefaultClient()
+	}
+	if !tmux.Available() {
 		report.add(Check{Name: "repository sessions", Status: Pass, Detail: "tmux unavailable; orphan-session check skipped"})
 		return
 	}
-	sessions, err := tmuxSessions()
+	sessions, err := tmuxSessions(tmux)
 	if err != nil {
 		report.add(Check{Name: "repository sessions", Status: Warn, Detail: "cannot list tmux sessions: " + err.Error()})
 		return
@@ -320,22 +333,8 @@ func repoRoot(cwd string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-func tmuxSessions() ([]string, error) {
-	cmd := exec.Command("tmux", "list-sessions", "-F", "#{session_name}")
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		message := strings.TrimSpace(errOut.String())
-		if strings.Contains(message, "no server running") || strings.Contains(message, "failed to connect") {
-			return nil, nil
-		}
-		if message == "" {
-			message = err.Error()
-		}
-		return nil, errors.New(message)
-	}
-	return nonEmptyLines(out.String()), nil
+func tmuxSessions(client TmuxClient) ([]string, error) {
+	return client.ListSessions()
 }
 
 func nonEmptyLines(value string) []string {

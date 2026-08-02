@@ -9,6 +9,7 @@ import (
 
 	"github.com/sifatulrabbi/grove/internal/config"
 	"github.com/sifatulrabbi/grove/internal/gitx"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 	"github.com/sifatulrabbi/grove/internal/workflow"
 	"github.com/spf13/cobra"
 )
@@ -117,6 +118,7 @@ var (
 
 func legacyWorkflowEngine() *workflow.Engine {
 	e := workflow.NewEngine(os.Stderr)
+	e.Tmux = tmuxx.DefaultClient()
 	e.TrustPollInterval = trustPollInterval
 	e.TrustPollTimeoutOverride = trustPollTimeoutOverride
 	return e

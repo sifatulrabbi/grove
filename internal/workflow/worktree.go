@@ -21,7 +21,8 @@ import (
 // Engine coordinates workflows and writes human-readable progress to Err.
 // Results are returned as values so callers can choose their own output format.
 type Engine struct {
-	Err io.Writer
+	Err  io.Writer
+	Tmux TmuxClient
 
 	// TrustPollInterval and TrustPollTimeoutOverride are hooks for keeping the
 	// legacy Claude watcher deterministic in tests. Zero selects production
@@ -35,7 +36,7 @@ func NewEngine(errOut io.Writer) *Engine {
 	if errOut == nil {
 		errOut = io.Discard
 	}
-	return &Engine{Err: errOut}
+	return &Engine{Err: errOut, Tmux: tmuxx.DefaultClient()}
 }
 
 // CreateWorktreeOptions describes agent-neutral worktree preparation.
@@ -229,6 +230,7 @@ func (e *Engine) CreateWorktree(settings WorktreeSettings, opts CreateWorktreeOp
 			WorkingDir: worktreeDir,
 			Windows:    settings.TmuxWindows,
 			Err:        e.Err,
+			Tmux:       e.Tmux,
 		})
 		if err != nil {
 			return WorktreeResult{}, err
@@ -315,10 +317,11 @@ func (e *Engine) ListWorktrees(opts ListWorktreesOptions) ([]ManagedWorktree, er
 	sort.Slice(items, func(i, j int) bool { return items[i].Title < items[j].Title })
 
 	repoName := filepath.Base(root)
-	tmuxAvail := tmuxx.Available()
+	tmux := resolveTmux(e.Tmux)
+	tmuxAvail := tmux.Available()
 	entries := make([]ManagedWorktree, len(items))
 	for i, it := range items {
-		st := SessionStatusFor(opts.SessionPrefix, repoName, it.Title, opts.StatusWindow, tmuxAvail)
+		st := SessionStatusForWithTmux(opts.SessionPrefix, repoName, it.Title, opts.StatusWindow, tmuxAvail, tmux)
 		entries[i] = ManagedWorktree{
 			Title:         it.Title,
 			Branch:        it.Branch,
@@ -362,6 +365,7 @@ func (e *Engine) RemoveWorktree(settings WorktreeSettings, opts RemoveWorktreeOp
 	}
 	repoName := filepath.Base(root)
 	worktreeDir := filepath.Join(root, ".worktrees", repoName+"-"+opts.Title)
+	tmux := resolveTmux(e.Tmux)
 	session := tmuxx.NormalizeSessionName(settings.SessionPrefix + repoName + "-" + opts.Title)
 
 	registered, err := gitx.IsRegisteredWorktree(root, worktreeDir)
@@ -393,12 +397,12 @@ func (e *Engine) RemoveWorktree(settings WorktreeSettings, opts RemoveWorktreeOp
 
 	sessionKilled := false
 	switch {
-	case !tmuxx.Available():
+	case !tmux.Available():
 		fmt.Fprintf(e.Err, "tmux not found; leaving any session %s in place\n", session)
-	case !tmuxx.SessionExists(session):
+	case !tmux.SessionExists(session):
 		fmt.Fprintf(e.Err, "no tmux session %s to kill\n", session)
 	default:
-		if err := tmuxx.KillSession(session); err != nil {
+		if err := tmux.KillSession(session); err != nil {
 			fmt.Fprintf(e.Err, "worktree removed, but tmux session %s could not be killed: %v\n", session, err)
 		} else {
 			sessionKilled = true

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sifatulrabbi/grove/internal/config"
 	"github.com/sifatulrabbi/grove/internal/fleet"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +34,7 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	currentOnly, _ := cmd.Flags().GetBool("current")
-	rows, err := fleet.ScanWithOptions(cfg, cwd, fleet.ScanOptions{CurrentOnly: currentOnly})
+	rows, err := fleet.ScanWithOptions(cfg, cwd, fleet.ScanOptions{CurrentOnly: currentOnly, Tmux: tmuxx.DefaultClient()})
 	if err != nil {
 		return err
 	}

@@ -51,6 +51,22 @@ type Target struct {
 // scan used by commands that resolve targets across repositories.
 type ScanOptions struct {
 	CurrentOnly bool
+	Tmux        TmuxClient
+}
+
+// TmuxClient is the read-only tmux capability required by fleet discovery.
+type TmuxClient interface {
+	Available() bool
+	ListSessions() ([]string, error)
+	ListWindows(string) ([]string, error)
+	PaneCurrentCommand(string) (string, error)
+}
+
+func resolveTmux(client TmuxClient) TmuxClient {
+	if client == nil {
+		return tmuxx.DefaultClient()
+	}
+	return client
 }
 
 // Scan builds a complete project/worktree inventory from configured roots.
@@ -61,6 +77,7 @@ func Scan(cfg config.Config, cwd string) ([]Row, error) {
 // ScanWithOptions builds a project/worktree inventory with explicit discovery
 // options.
 func ScanWithOptions(cfg config.Config, cwd string, options ScanOptions) ([]Row, error) {
+	tmux := resolveTmux(options.Tmux)
 	currentRoot := ""
 	if root, err := gitx.MainRepoRootAt(cwd); err == nil {
 		currentRoot = filepath.Clean(root)
@@ -144,8 +161,8 @@ func ScanWithOptions(cfg config.Config, cwd string, options ScanOptions) ([]Row,
 		}
 	}
 
-	if tmuxx.Available() {
-		sessions, err := tmuxx.ListSessions()
+	if tmux.Available() {
+		sessions, err := tmux.ListSessions()
 		if err != nil {
 			return nil, fmt.Errorf("list tmux sessions: %v", err)
 		}
@@ -163,7 +180,7 @@ func ScanWithOptions(cfg config.Config, cwd string, options ScanOptions) ([]Row,
 			rows[i].SessionActive = true
 			agents, ok := agentsBySession[session]
 			if !ok {
-				agents, err = inspectAgents(session)
+				agents, err = inspectAgents(tmux, session)
 				if err != nil {
 					return nil, err
 				}
@@ -194,8 +211,8 @@ func ScanWithOptions(cfg config.Config, cwd string, options ScanOptions) ([]Row,
 	return rows, nil
 }
 
-func inspectAgents(session string) ([]Agent, error) {
-	windows, err := tmuxx.ListWindows(session)
+func inspectAgents(tmux TmuxClient, session string) ([]Agent, error) {
+	windows, err := tmux.ListWindows(session)
 	if err != nil {
 		return nil, fmt.Errorf("list windows for tmux session %s: %v", session, err)
 	}
@@ -205,7 +222,7 @@ func inspectAgents(session string) ([]Agent, error) {
 		if !ok || name == "" {
 			continue
 		}
-		paneCommand, err := tmuxx.PaneCurrentCommand(session + ":" + window)
+		paneCommand, err := tmux.PaneCurrentCommand(session + ":" + window)
 		if err != nil {
 			return nil, fmt.Errorf("inspect agent window %s:%s: %v", session, window, err)
 		}

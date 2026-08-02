@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sifatulrabbi/grove/internal/doctor"
+	"github.com/sifatulrabbi/grove/internal/tmuxx"
 	"github.com/spf13/cobra"
 )
 
@@ -24,7 +25,7 @@ func newDoctorCmd() *cobra.Command {
 }
 
 func runDoctor(cmd *cobra.Command, _ []string) error {
-	report := doctor.Run(doctor.Options{})
+	report := doctor.Run(doctor.Options{Tmux: tmuxx.DefaultClient()})
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 	if jsonOutput {
 		if err := writeDoctorJSON(cmd.OutOrStdout(), report); err != nil {

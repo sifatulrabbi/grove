@@ -18,6 +18,7 @@ type SessionOptions struct {
 	WorkingDir string
 	Windows    []string
 	Err        io.Writer
+	Tmux       TmuxClient
 }
 
 // SessionResult reports whether session preparation was skipped, reused, or
@@ -35,7 +36,8 @@ func PrepareSession(opts SessionOptions) (SessionResult, error) {
 	if errOut == nil {
 		errOut = io.Discard
 	}
-	if !tmuxx.Available() {
+	tmux := resolveTmux(opts.Tmux)
+	if !tmux.Available() {
 		fmt.Fprintln(errOut, "tmux not found; skipping session setup")
 		return SessionResult{}, nil
 	}
@@ -54,9 +56,9 @@ func PrepareSession(opts SessionOptions) (SessionResult, error) {
 		desiredWindows = []string{"shell"}
 	}
 	windowsCreated := []string{}
-	if tmuxx.SessionExists(session) {
+	if tmux.SessionExists(session) {
 		fmt.Fprintf(errOut, "tmux session %s already exists\n", session)
-		existing, err := tmuxx.ListWindows(session)
+		existing, err := tmux.ListWindows(session)
 		if err != nil {
 			return SessionResult{}, err
 		}
@@ -68,7 +70,7 @@ func PrepareSession(opts SessionOptions) (SessionResult, error) {
 			if _, ok := present[window]; ok {
 				continue
 			}
-			if err := tmuxx.CreateWindow(session, window, opts.WorkingDir); err != nil {
+			if err := tmux.CreateWindow(session, window, opts.WorkingDir); err != nil {
 				return SessionResult{Name: session, WindowsCreated: windowsCreated}, fmt.Errorf("adding tmux window %s to %s: %v", window, session, err)
 			}
 			present[window] = struct{}{}
@@ -76,7 +78,7 @@ func PrepareSession(opts SessionOptions) (SessionResult, error) {
 			fmt.Fprintf(errOut, "created tmux window %s:%s\n", session, window)
 		}
 	} else {
-		if err := tmuxx.CreateSession(session, opts.WorkingDir, desiredWindows); err != nil {
+		if err := tmux.CreateSession(session, opts.WorkingDir, desiredWindows); err != nil {
 			return SessionResult{}, err
 		}
 		fmt.Fprintf(errOut, "created tmux session %s\n", session)
@@ -103,12 +105,18 @@ type SessionStatus struct {
 // SessionStatusFor probes the convention-derived session and one window. A
 // missing/unprobeable window is idle, matching the legacy list behavior.
 func SessionStatusFor(prefix, repoName, title, window string, tmuxAvailable bool) SessionStatus {
+	return SessionStatusForWithTmux(prefix, repoName, title, window, tmuxAvailable, nil)
+}
+
+// SessionStatusForWithTmux is the injectable form used by workflow services.
+func SessionStatusForWithTmux(prefix, repoName, title, window string, tmuxAvailable bool, client TmuxClient) SessionStatus {
 	st := SessionStatus{SessionColumn: "-", WindowColumn: "-"}
 	if !tmuxAvailable {
 		return st
 	}
 	session := tmuxx.NormalizeSessionName(prefix + repoName + "-" + title)
-	if !tmuxx.SessionExists(session) {
+	tmux := resolveTmux(client)
+	if !tmux.SessionExists(session) {
 		return st
 	}
 	st.Active = true
@@ -116,7 +124,7 @@ func SessionStatusFor(prefix, repoName, title, window string, tmuxAvailable bool
 	st.SessionColumn = session
 	st.WindowColumn = "idle"
 	target := session + ":" + window
-	if paneCmd, err := tmuxx.PaneCurrentCommand(target); err == nil && !tmuxx.IsShell(paneCmd) {
+	if paneCmd, err := tmux.PaneCurrentCommand(target); err == nil && !tmuxx.IsShell(paneCmd) {
 		st.WindowBusy = true
 		st.WindowColumn = "busy"
 	}

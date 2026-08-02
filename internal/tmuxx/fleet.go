@@ -1,11 +1,6 @@
 package tmuxx
 
-import (
-	"errors"
-	"os"
-	"os/exec"
-	"strings"
-)
+import "strings"
 
 // ListSessions returns all live tmux session names in one invocation.
 func ListSessions() ([]string, error) {
@@ -26,18 +21,5 @@ func ListSessions() ([]string, error) {
 // SwitchOrAttach connects to exactly name. Inside tmux it switches the
 // current client; outside tmux it attaches with inherited standard streams.
 func SwitchOrAttach(name string) error {
-	name = NormalizeSessionName(name)
-	verb := "attach"
-	if os.Getenv("TMUX") != "" {
-		verb = "switch-client"
-	}
-	cmd := exec.Command("tmux", verb, "-t", "="+name)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return ErrNotInstalled
-		}
-		return err
-	}
-	return nil
+	return DefaultClient().SwitchOrAttach(name)
 }

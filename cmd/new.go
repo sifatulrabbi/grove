@@ -91,6 +91,7 @@ type preparedNewResult struct {
 }
 
 func runPreparedNew(name string, tail []string, useJSON bool) error {
+	tmux := tmuxx.DefaultClient()
 	if err := gitx.ValidateSlug(name); err != nil {
 		return err
 	}
@@ -156,6 +157,7 @@ func runPreparedNew(name string, tail []string, useJSON bool) error {
 		WorkingDir: target,
 		Windows:    profile.TmuxWindows,
 		Err:        os.Stderr,
+		Tmux:       tmux,
 	})
 	if err != nil {
 		return err
@@ -167,7 +169,7 @@ func runPreparedNew(name string, tail []string, useJSON bool) error {
 	}
 	windowsStarted := []string{}
 	if session != nil && len(template.Windows) > 0 {
-		windowsStarted, err = startTemplateWindows(*session, name, target, template.Windows)
+		windowsStarted, err = startTemplateWindows(tmux, *session, name, target, template.Windows)
 		if err != nil {
 			return err
 		}
@@ -213,8 +215,8 @@ func createProjectRepository(target string) error {
 	return nil
 }
 
-func startTemplateWindows(session, projectName, projectPath string, commands map[string][]string) ([]string, error) {
-	windows, err := tmuxx.ListWindows(session)
+func startTemplateWindows(tmux tmuxx.Client, session, projectName, projectPath string, commands map[string][]string) ([]string, error) {
+	windows, err := tmux.ListWindows(session)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +236,7 @@ func startTemplateWindows(session, projectName, projectPath string, commands map
 			continue
 		}
 		target := session + ":" + window
-		paneCommand, err := tmuxx.PaneCurrentCommand(target)
+		paneCommand, err := tmux.PaneCurrentCommand(target)
 		if err != nil {
 			return nil, err
 		}
@@ -247,10 +249,10 @@ func startTemplateWindows(session, projectName, projectPath string, commands map
 		for i, token := range argv {
 			quoted[i] = tmuxx.ShellSingleQuote(token)
 		}
-		if err := tmuxx.SendKeysLiteral(target, strings.Join(quoted, " ")); err != nil {
+		if err := tmux.SendKeysLiteral(target, strings.Join(quoted, " ")); err != nil {
 			return nil, err
 		}
-		if err := tmuxx.SendEnter(target); err != nil {
+		if err := tmux.SendEnter(target); err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(os.Stderr, "started template command in %s\n", target)
